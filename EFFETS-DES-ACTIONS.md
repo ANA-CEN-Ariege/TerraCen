@@ -244,18 +244,26 @@ puis le contrat.
 
 ---
 
-## Action — animation foncière ou agricole
+## Action — foncier, agricole, partenariat, veille-surveillance, travaux de restauration
+
+Le domaine Agricole a sa propre table, `animation_contrat_agricole`. Les quatre
+autres (Foncier, Partenariat, Veille-surveillance site, Travaux de
+restauration) partagent `animation_fonciere`, où `domaine_id` les distingue
+(`dico_domaine_action`, Foncier par défaut).
 
 ### Créer une action (`af_create`)
 
-En **une transaction** : `animation_fonciere` ou `animation_contrat_agricole`,
-puis les liaisons de parcelles, d'acteurs et d'utilisateurs. La pièce jointe
-éventuelle est enregistrée dans la foulée, une fois l'action dotée d'un id.
+En **une transaction** : `animation_fonciere` avec son `domaine_id`, ou
+`animation_contrat_agricole`, puis les liaisons de parcelles, d'acteurs et
+d'utilisateurs. La pièce jointe éventuelle est enregistrée dans la foulée, une
+fois l'action dotée d'un id.
 
 ### Modifier une action (`af_save`, `ag_edit_save`)
 
 En **une transaction** : la fiche, puis réécriture complète des liaisons
-d'utilisateurs et d'acteurs — suppression puis insertion.
+d'utilisateurs et d'acteurs — suppression puis insertion. Le domaine change
+parmi les quatre de `animation_fonciere` ; une action ne passe pas d'une table
+à l'autre, donc jamais vers ou depuis Agricole.
 
 ### Supprimer une action (`af_delete_confirm`, `ag_delete_confirm`)
 

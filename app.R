@@ -1066,7 +1066,8 @@ server <- function(input, output, session) {
     user_roles,
     # Le canal commun ne doit relancer les requêtes de cet onglet que s'il est
     # à l'écran ; sinon le module note que ses données sont périmées.
-    onglet_visible = reactive(identical(input$main_tabs, "tab-anim"))
+    onglet_visible = reactive(identical(input$main_tabs, "tab-anim")),
+    dico_domaine_action = dico_domaine_action
   )
   
   sites_handle <- sites_server(

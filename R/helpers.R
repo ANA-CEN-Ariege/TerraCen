@@ -3504,6 +3504,9 @@ dico_type_action_animation <- dbGetQuery(
    WHERE actif = TRUE 
    ORDER BY libelle"
 )
+# Domaines d'une action de animation_fonciere (1 = Foncier, défaut de la
+# colonne domaine_id). Agricole n'y figure pas : ses actions ont leur table.
+dico_domaine_action <- load_dico(con, "gestcons.dico_domaine_action", "id", "libelle", "id")
 dico_type_pratique_agricole <- load_dico(con, "gestcons.dico_type_pratique_agricole", "id", "libelle", "libelle")
 dico_type_cheptel           <- load_dico(con, "gestcons.dico_type_cheptel",           "id", "libelle", "libelle")
 dico_type_culture           <- load_dico(con, "gestcons.dico_type_culture",           "id", "libelle", "libelle")
