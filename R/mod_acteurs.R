@@ -393,8 +393,7 @@ acteurs_server <- function(id, con, dico_type_acteur, acteurs_existants_rv = NUL
           CONCAT(a.nom, ' ', COALESCE(a.prenom, '')) AS libelle,
           (SELECT count(*) FROM gestcons.contrats_acteurs_fonciers WHERE acteur_id = {id_acteur})
         + (SELECT count(*) FROM gestcons.contrats_agriculteurs     WHERE acteur_id = {id_acteur}) AS n_contrats,
-          (SELECT count(*) FROM gestcons.animation_fonciere_acteurs WHERE acteur_id = {id_acteur})
-        + (SELECT count(*) FROM gestcons.animation_contrat_agricole_acteurs WHERE acteur_id = {id_acteur}) AS n_actions
+          (SELECT count(*) FROM gestcons.animation_fonciere_acteurs WHERE acteur_id = {id_acteur}) AS n_actions
           FROM gestcons.dico_acteurs_fonciers_agricoles a WHERE a.id = {id_acteur}
       "))
       req(nrow(liens) > 0)
