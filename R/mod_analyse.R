@@ -105,10 +105,11 @@ ANALYSE_VUES          <- c("v_analyses_sites",
                            "v_analyses_roles_sites",
                            "v_analyses_contrats",
                            "v_analyses_parcelles_contrats",
-                           # L'animation foncière, à deux grains : la
-                           # démarche, et le couple démarche-parcelle par
-                           # lequel elle se rattache à un site ou un secteur.
-                           # Les personnes contactées n'y sont que comptées.
+                           # Les actions, tous domaines (colonne domaine), à
+                           # deux grains : l'action, et le couple
+                           # action-parcelle par lequel elle se rattache à un
+                           # site ou un secteur. Les personnes contactées n'y
+                           # sont que comptées.
                            "v_analyses_animations",
                            "v_analyses_animations_parcelles",
                            # Une ligne par couple document de gestion - site ;
@@ -874,8 +875,8 @@ analyse_server <- function(id, con, pool_analyses, current_user_rv, user_roles) 
                "identité, seulement par son type — personne physique, ",
                "commune, SCI… Les salariés et bénévoles du CEN, eux, sont ",
                "nommés dans la vue des rôles de site, sans leur adresse. ",
-               "Les personnes contactées lors de l'animation foncière ne ",
-               "sont que comptées."),
+               "Les personnes contactées lors des actions ne sont que ",
+               "comptées."),
         # Le schéma des vues n'est dépliable que par un administrateur : il
         # nomme colonne par colonne ce que le périmètre expose, ce qui relève
         # de l'exploitation et non de l'usage courant. L'avertissement
@@ -936,9 +937,10 @@ analyse_server <- function(id, con, pool_analyses, current_user_rv, user_roles) 
         "v_analyses_roles_sites — responsables, conservateurs bénévoles et ",
         "animateurs. Cette vue porte l'HISTORIQUE : filtre sur actif pour ",
         "n'avoir que les rôles en cours. Les salariés qui ont mené une ",
-        "démarche d'animation foncière sont nommés dans v_analyses_animations ; ",
-        "les personnes CONTACTÉES lors de ces démarches, propriétaires ou ",
-        "exploitants, ne le sont jamais — seulement comptées.\n\n",
+        "action (foncière, agricole, de partenariat… : colonne domaine) sont ",
+        "nommés dans v_analyses_animations ; les personnes CONTACTÉES lors de ",
+        "ces actions, propriétaires ou exploitants, ne le sont jamais — ",
+        "seulement comptées.\n\n",
         "Deux objets à ne pas confondre : un SITE CONSERVATOIRE est géré par ",
         "le CEN, avec au moins une parcelle et un contrat ; un SECTEUR ",
         "D'INTERVENTION PRIORITAIRE est une zone de prospection, des parcelles ",

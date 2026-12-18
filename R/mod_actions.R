@@ -4,8 +4,8 @@
 #' @param con Connexion à la base de données.
 #' @param dico_type_action_animation Dictionnaire des types d'actions d'animation.
 #' @param dico_utilisateur Dictionnaire des utilisateurs.
-#' @param dico_domaine_action Domaines d'une action de animation_fonciere
-#'   (Foncier, Partenariat…), à passer par son nom.
+#' @param dico_domaine_animation Domaines d'une action (gestcons.animations,
+#'   colonne domaine_animation_id : Foncière, Agricole…), à passer par son nom.
 #' @param sites_existants Liste des sites existants.
 #' @param docs_root Chemin vers le dossier des documents.
 #'
@@ -144,7 +144,7 @@ animations_server <- function(
     sites_shared, docs_root, contrats_choices_rv,
     selected_site_rv, contrats_update_trigger = NULL, current_user_rv, user_roles,
     onglet_visible = NULL,
-    dico_domaine_action) {
+    dico_domaine_animation) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
     
@@ -253,7 +253,6 @@ animations_server <- function(
     af_docs_anim_id <- reactiveVal(NULL)
     af_docs_reload <- reactiveVal(0)
     af_doc_uploader_nonce <- reactiveVal(0)
-    af_docs_kind <- reactiveVal("F")
     
     af_parcelle_title <- reactiveVal("📋 Actions de la parcelle")
     # Parcelle sur laquelle le tableau sous la carte est filtré (clic sur la
@@ -268,27 +267,24 @@ animations_server <- function(
     af_table_reload <- reactiveVal(0)
     af_edit_id <- reactiveVal(NULL)
     af_proprietaires_site_rv <- reactiveVal(list()) # list(label = c(idprocpte1, idprocpte2), ...)
-    af_edit_kind <- reactiveVal("F")  # "F" = foncier, "A" = agricole
 
-    # Domaines d'une action. Ceux de dico_domaine_action (Foncier, Partenariat…)
-    # vivent tous dans animation_fonciere, et ont pour valeur leur id ;
-    # Agricole, qui a sa propre table, a pour valeur "A" et suit Foncier.
-    .af_choix_domaines <- function(avec_agricole) {
-      ch <- setNames(as.character(dico_domaine_action$id), dico_domaine_action$libelle)
-      if (avec_agricole) ch <- append(ch, c(Agricole = "A"), after = 1)
-      ch
+    # Domaines d'une action (dico_domaine_animation), valeur = leur id, dans
+    # l'ordre des id. Tous vivent dans gestcons.animations depuis la fusion
+    # des deux tables (scripts/migration_fusion_animations.sql).
+    .af_choix_domaines <- function() {
+      setNames(as.character(dico_domaine_animation$id), dico_domaine_animation$libelle)
     }
-    # Libellé d'un id de dico_domaine_action, pour les titres et les messages.
-    .af_lib_domaine <- function(domaine_id) {
-      lib <- dico_domaine_action$libelle[match(suppressWarnings(as.integer(domaine_id)),
-                                               dico_domaine_action$id)]
+    # Libellé d'un id de dico_domaine_animation, pour les titres et les messages.
+    .af_lib_domaine <- function(domaine_animation_id) {
+      lib <- dico_domaine_animation$libelle[match(suppressWarnings(as.integer(domaine_animation_id)),
+                                               dico_domaine_animation$id)]
       if (length(lib) != 1 || is.na(lib)) "domaine inconnu" else lib
     }
-    # Même chose, lu sur une action de animation_fonciere.
+    # Même chose, lu sur une action de gestcons.animations.
     .af_lib_domaine_action <- function(anim_id) {
       r <- safe_db_query(con, glue::glue(
-        "SELECT domaine_id FROM gestcons.animation_fonciere WHERE id = {as.integer(anim_id)}"))
-      .af_lib_domaine(if (!is.null(r) && nrow(r) == 1) r$domaine_id else NA)
+        "SELECT domaine_animation_id FROM gestcons.animations WHERE id = {as.integer(anim_id)}"))
+      .af_lib_domaine(if (!is.null(r) && nrow(r) == 1) r$domaine_animation_id else NA)
     }
     af_view_last_id <- reactiveVal(NULL)  # action affichée en fiche (bouton Modifier)
     af_anim_contrat_mix <- reactiveVal(NULL) 
@@ -356,9 +352,7 @@ animations_server <- function(
       
       q <- glue::glue("
             WITH any_anim AS (
-              SELECT parcelle_id FROM gestcons.animation_fonciere_parcelles
-              UNION
-              SELECT parcelle_id FROM gestcons.animation_contrat_agricole_parcelles
+              SELECT parcelle_id FROM gestcons.animation_parcelles
             )
             SELECT DISTINCT p.id AS parcelle_id
             FROM gestcons.parcelles_base p
@@ -577,19 +571,9 @@ animations_server <- function(
                trim(coalesce(nullif(a.prenom,''),'') || ' ' || coalesce(nullif(a.nom,''),'')),
                ', ' ORDER BY a.nom, a.prenom
              ) AS acteurs
-      FROM gestcons.animation_fonciere_acteurs afa
+      FROM gestcons.animation_acteurs afa
       JOIN gestcons.dico_acteurs_fonciers_agricoles a ON a.id = afa.acteur_id
       GROUP BY afa.animation_id
-    ),
-    acteurs_agricoles AS (
-      SELECT acaa.animation_id,
-             string_agg(
-               trim(coalesce(nullif(a.prenom,''),'') || ' ' || coalesce(nullif(a.nom,''),'')),
-               ', ' ORDER BY a.nom, a.prenom
-             ) AS acteurs
-      FROM gestcons.animation_contrat_agricole_acteurs acaa
-      JOIN gestcons.dico_acteurs_fonciers_agricoles a ON a.id = acaa.acteur_id
-      GROUP BY acaa.animation_id
     ),
     utilisateurs AS (
       SELECT
@@ -602,23 +586,18 @@ animations_server <- function(
           ),
           ', ' ORDER BY u.nom, u.prenom, u.email
         ) AS utilisateurs
-      FROM gestcons.animation_fonciere_utilisateur afu
+      FROM gestcons.animation_utilisateurs afu
       JOIN gestcons.dico_utilisateur u ON u.id = afu.utilisateur_id
       GROUP BY afu.animation_id
     ),
     docs_f AS (
       SELECT animation_id, COUNT(*) AS nb_docs
-      FROM gestcons.docs_animation_fonciere
-      GROUP BY animation_id
-    ),
-    docs_a AS (
-      SELECT animation_id, COUNT(*) AS nb_docs
-      FROM gestcons.docs_animation_agricole
+      FROM gestcons.docs_animations
       GROUP BY animation_id
     )
 
     SELECT * FROM (
-      -- Bloc FONCIER
+      -- Toutes les actions, quel que soit leur domaine
       SELECT
         af.id,
         dda.libelle::text AS domaine,
@@ -634,47 +613,17 @@ animations_server <- function(
         af.modifie_par,
         af.date_modification,
         COALESCE(docs_f.nb_docs, 0)::int AS nb_docs
-      FROM gestcons.animation_fonciere af
-      JOIN gestcons.dico_domaine_action dda ON dda.id = af.domaine_id
+      FROM gestcons.animations af
+      JOIN gestcons.dico_domaine_animation dda ON dda.id = af.domaine_animation_id
       LEFT JOIN gestcons.dico_type_action_animation dtaa ON dtaa.id = af.type_action_id
       LEFT JOIN acteurs_fonciers ON acteurs_fonciers.animation_id = af.id
       LEFT JOIN utilisateurs ON utilisateurs.animation_id = af.id
       LEFT JOIN docs_f ON docs_f.animation_id = af.id
       WHERE EXISTS (
         SELECT 1
-        FROM gestcons.animation_fonciere_parcelles afp
+        FROM gestcons.animation_parcelles afp
         JOIN gestcons.parcelles_base p ON p.id = afp.parcelle_id
         WHERE afp.animation_id = af.id
-          AND p.site_id = {site_id}
-      )
-
-      UNION ALL
-
-      -- Bloc AGRICOLE
-      SELECT
-        ag.id,
-        'Agricole'::text AS domaine,
-        '—'::text AS contrat,
-        dtaa.libelle AS type_action,
-        ag.date,
-        -- 💡 JOINTURE ACTEURS AGRICOLES
-        COALESCE(acteurs_agricoles.acteurs, '—') AS acteurs,
-        '—'::text AS utilisateurs, -- Pas de table utilisateurs dédiée pour l'agricole
-        ag.description,
-        ag.cree_par,
-        ag.date_creation,
-        ag.modifie_par,
-        ag.date_modification,
-        COALESCE(docs_a.nb_docs, 0)::int AS nb_docs
-      FROM gestcons.animation_contrat_agricole ag
-      LEFT JOIN gestcons.dico_type_action_animation dtaa ON dtaa.id = ag.type_action_id
-      LEFT JOIN acteurs_agricoles ON acteurs_agricoles.animation_id = ag.id
-      LEFT JOIN docs_a ON docs_a.animation_id = ag.id
-      WHERE EXISTS (
-        SELECT 1
-        FROM gestcons.animation_contrat_agricole_parcelles ap
-        JOIN gestcons.parcelles_base p ON p.id = ap.parcelle_id
-        WHERE ap.animation_id = ag.id
           AND p.site_id = {site_id}
       )
     ) t
@@ -710,9 +659,10 @@ animations_server <- function(
       
       n <- nrow(df)
       
-      # Liens (uniquement pour les actions FONCIÈRES qui ont les handlers existants)
+      # Liens. Le préfixe « F: » des identifiants date des deux tables ; il
+      # est gardé tel quel, toutes les actions étant désormais dans la même.
       if (n > 0) {
-        pref <- ifelse(df$domaine == "Agricole", "A", "F")
+        pref <- "F"
         df$Voir_carte <- sprintf('<a href="#" class="af-show tc-act" data-input="%s" data-id="%s:%s" title="Voir sur la carte">🗺️</a>', ns("af_show"), pref, df$id)
         df$Voir_fiche <- sprintf('<a href="#" class="af-view tc-act" data-input="%s" data-mode="view" data-id="%s:%s" title="Voir la fiche complète">👁</a>', ns("af_row_click"), pref, df$id)
         df$Modifier   <- sprintf('<a href="#" class="af-edit tc-act" data-input="%s" data-id="%s:%s" title="Modifier cette action">✏️</a>', ns("af_row_click"), pref, df$id)
@@ -720,10 +670,6 @@ animations_server <- function(
         # Compteur simple (la gestion des PJ se fait dans la modale de l'action)
         df$`📎` <- sprintf('📎 %s', ifelse(is.na(df$nb_docs), 0, df$nb_docs))
         
-        # Clé unique sûre (au cas improbable où les IDs coïncident entre tables)
-        df$.key <- paste0(df$domaine, ":", df$id)
-        df <- df[!duplicated(df$.key), , drop = FALSE]
-        df$.key <- NULL
       }
       
       # S’assurer que toutes les colonnes finales existent
@@ -761,14 +707,14 @@ animations_server <- function(
         ## --- Données ---
         anim_data <- safe_db_query(con, glue::glue("
               SELECT af.id, af.date, af.description, dtaa.libelle AS type_action
-              FROM gestcons.animation_fonciere af
+              FROM gestcons.animations af
               LEFT JOIN gestcons.dico_type_action_animation dtaa ON dtaa.id = af.type_action_id
               WHERE af.id = {anim_id}
             "))
         
         acteurs <- safe_db_query(con, glue::glue("
               SELECT trim(coalesce(nullif(a.prenom,''),'') || ' ' || coalesce(nullif(a.nom,''),'')) AS acteur
-              FROM gestcons.animation_fonciere_acteurs afa
+              FROM gestcons.animation_acteurs afa
               JOIN gestcons.dico_acteurs_fonciers_agricoles a ON a.id = afa.acteur_id
               WHERE afa.animation_id = {anim_id}
               ORDER BY a.nom
@@ -780,7 +726,7 @@ animations_server <- function(
                 NULLIF(u.email,''),
                 'Utilisateur #'||u.id::text
               ) AS utilisateur
-              FROM gestcons.animation_fonciere_utilisateur afu
+              FROM gestcons.animation_utilisateurs afu
               JOIN gestcons.dico_utilisateur u ON u.id = afu.utilisateur_id
               WHERE afu.animation_id = {anim_id}
               ORDER BY u.nom, u.prenom, u.email
@@ -807,7 +753,7 @@ animations_server <- function(
                        END AS surface_m2,
                        NULL::text AS contrats
                 FROM gestcons.parcelles_base p
-                JOIN gestcons.animation_fonciere_parcelles afp ON afp.parcelle_id = p.id
+                JOIN gestcons.animation_parcelles afp ON afp.parcelle_id = p.id
                 LEFT JOIN gestcons.dico_cadastre c ON c.id = p.parcellaire_id AND p.type_parcelle_id = 1
                 LEFT JOIN gestcons.dico_proprietaire dp ON c.id IS NOT NULL AND dp.idprocpte = c.idprocpte
                 LEFT JOIN gestcons.perimetre_parcellaire_manuel ppm ON ppm.id = p.parcellaire_id AND p.type_parcelle_id = 2
@@ -832,7 +778,7 @@ animations_server <- function(
             res2 <- safe_db_query(con, glue::glue("
                   SELECT DISTINCT s.libelle
                   FROM gestcons.parcelles_base p
-                  JOIN gestcons.animation_fonciere_parcelles afp ON afp.parcelle_id = p.id
+                  JOIN gestcons.animation_parcelles afp ON afp.parcelle_id = p.id
                   JOIN gestcons.sites s ON s.id = p.site_id
                   WHERE afp.animation_id = {anim_id}
                   LIMIT 1
@@ -1086,7 +1032,7 @@ animations_server <- function(
       # reconstruit à chaque déplacement de la carte, les cases doivent y
       # survivre.
       if (!is.null(sel_input) && nrow(df) > 0) {
-        keys <- paste0(df$Domaine, ":", df$id)
+        keys <- as.character(df$id)
         df <- data.frame(
           `☑` = sprintf(
             paste0('<input type="checkbox" class="tc-check" data-input="%s" data-key="%s"%s ',
@@ -1149,26 +1095,19 @@ animations_server <- function(
     # recalculs.
     af_map_bounds_debounced <- shiny::debounce(reactive(input$af_map_bounds), 500)
 
-    # Liens action -> parcelle pour le site courant, les deux tables.
+    # Liens action -> parcelle pour le site courant.
     # `parcelles_base` et non la vue `parcelles` : les parcelles de la zone
-    # d'intérêt portent des actions elles aussi. Le domaine est le libellé
-    # qu'affiche le tableau : la clé « Domaine:id » doit tomber juste des deux
-    # côtés.
+    # d'intérêt portent des actions elles aussi. Une action s'y désigne par
+    # son seul n°, unique depuis la fusion des tables : son domaine, qui peut
+    # changer, n'entre pas dans la clé.
     af_anim_parcelle_links <- reactive({
       af_table_reload()
       sid <- af_site_id()
       if (is.null(sid)) return(NULL)
       safe_db_query(con, glue::glue("
-            SELECT dda.libelle::text AS domaine, afp.animation_id AS id, afp.parcelle_id
-            FROM gestcons.animation_fonciere_parcelles afp
-            JOIN gestcons.animation_fonciere af ON af.id = afp.animation_id
-            JOIN gestcons.dico_domaine_action dda ON dda.id = af.domaine_id
+            SELECT afp.animation_id AS id, afp.parcelle_id
+            FROM gestcons.animation_parcelles afp
             JOIN gestcons.parcelles_base p ON p.id = afp.parcelle_id
-            WHERE p.site_id = {sid}
-            UNION ALL
-            SELECT 'Agricole'::text AS domaine, ap.animation_id AS id, ap.parcelle_id
-            FROM gestcons.animation_contrat_agricole_parcelles ap
-            JOIN gestcons.parcelles_base p ON p.id = ap.parcelle_id
             WHERE p.site_id = {sid}
           "))
     })
@@ -1210,14 +1149,13 @@ animations_server <- function(
       }
       
       # Une action peut porter sur plusieurs parcelles : elle est retenue dès
-      # que l'une d'elles est visible. La clé domaine:id lève l'ambiguïté entre
-      # les deux tables d'animations, qui numérotent chacune de leur côté.
-      vus <- unique(paste0(liens$domaine, ":", liens$id)[liens$parcelle_id %in% ids])
-      df[paste0(df$Domaine, ":", df$id) %in% vus, , drop = FALSE]
+      # que l'une d'elles est visible.
+      vus <- unique(as.character(liens$id[liens$parcelle_id %in% ids]))
+      df[as.character(df$id) %in% vus, , drop = FALSE]
     })
 
     # --- Sélection d'actions dans le tableau sous la carte ------------------
-    # Clés « Domaine:id », tenues côté serveur : le tableau est reconstruit à
+    # Clés = n° d'action, tenues côté serveur : le tableau est reconstruit à
     # chaque déplacement de la carte, et DT ne garde dans le DOM que la page
     # affichée. Une action cochée le reste même si elle sort de l'emprise — ses
     # parcelles restent en évidence, et le lien du titre permet de tout
@@ -1337,7 +1275,7 @@ animations_server <- function(
           return(invisible(NULL))
         }
         
-        pids <- unique(liens$parcelle_id[paste0(liens$domaine, ":", liens$id) %in% keys])
+        pids <- unique(liens$parcelle_id[as.character(liens$id) %in% keys])
         sel  <- sf_par[sf_par$parcelle_id %in% pids, , drop = FALSE]
         if (nrow(sel) == 0) return(invisible(NULL))
         
@@ -1358,7 +1296,7 @@ animations_server <- function(
       # if (is.null(input$af_site_selector) || identical(input$af_site_selector, "")) {
       tags$p(
         class = "text-muted",
-        "Ce module vous permet de gérer les actions (foncier, agricole, partenariat, veille-surveillance, travaux de restauration) des sites conservatoires que vous gérez. ",
+        "Ce module vous permet de gérer les actions (foncières, agricoles, de partenariat, de veille-surveillance de site, de travaux de restauration) des sites conservatoires que vous gérez. ",
         actionLink(ns("af_help"), "En savoir plus...")
       )
       # } else {
@@ -1587,13 +1525,9 @@ animations_server <- function(
     }
     
     # --- Parcelles rattachées à UNE animation, mêmes attributs
-    .af_fetch_anim_parcelles <- function(site_id, animation_id, kind = c("F","A")) {
-      kind <- match.arg(kind)
+    .af_fetch_anim_parcelles <- function(site_id, animation_id) {
       if (is.null(site_id) || is.na(site_id) || is.null(animation_id)) return(NULL)
-      jt <- if (identical(kind,"A")) 
-        "gestcons.animation_contrat_agricole_parcelles" 
-      else 
-        "gestcons.animation_fonciere_parcelles"
+      jt <- "gestcons.animation_parcelles"
       
       
       q <- glue::glue("
@@ -1686,19 +1620,17 @@ animations_server <- function(
     # --- Clic sur 🗺️ : ouvrir le modal & dessiner
     observeEvent(input$af_show, {
       raw  <- as.character(input$af_show$id)
-      kind <- if (!is.null(raw) && grepl("^A:", raw)) "A" else "F"
-      anim_id <- as.integer(sub("^[FA]:", "", raw))
+      anim_id <- as.integer(sub("^F:", "", raw))
       req(!is.na(anim_id), af_site_id())
       
       af_edit_id(anim_id)
-      af_edit_kind(kind)
       
       af_anim_contrat_mix(NULL)
       
       af_edit_id(anim_id)
       
       site_sf <- .af_fetch_site_parcelles(af_site_id())
-      anim_sf <- .af_fetch_anim_parcelles(af_site_id(), anim_id, kind)
+      anim_sf <- .af_fetch_anim_parcelles(af_site_id(), anim_id)
       
       # ✅ AJOUT: Récupérer et stocker les IDs de contrats pour la validation
       parcelle_contrats_data <- .af_get_parcelle_contrat_ids(af_site_id())
@@ -1716,8 +1648,8 @@ animations_server <- function(
       is_rs_on_site <- can_edit_site()
       
       showModal(modalDialog(
-        title = paste0("🗺️ Action ", if (identical(kind,"A")) "[Agricole] " else "[Foncier] ",
-                       "#", anim_id, " — gérer les parcelles"),
+        title = paste0("🗺️ Action #", anim_id, " (", .af_lib_domaine_action(anim_id), ")",
+                       " — gérer les parcelles"),
         size = "l",
         easyClose = TRUE,
         footer = if (isTRUE(is_rs_on_site)) {
@@ -2090,10 +2022,7 @@ animations_server <- function(
         return()
       }
       
-      jt <- if (identical(af_edit_kind(), "A")) 
-        "gestcons.animation_contrat_agricole_parcelles" 
-      else 
-        "gestcons.animation_fonciere_parcelles"
+      jt <- "gestcons.animation_parcelles"
       
       # Résolution de TOUS les codes en UNE requête (.af_codes_to_parcelle_ids,
       # déjà utilisée ailleurs dans le module), puis DELETE + INSERT groupé dans
@@ -2785,7 +2714,7 @@ animations_server <- function(
           radioButtons(
             ns("af_form_domaine"),
             label = "Domaine de l'action :",
-            choices = .af_choix_domaines(avec_agricole = TRUE),
+            choices = .af_choix_domaines(),
             selected = "1",
             inline = TRUE
           ),
@@ -2839,40 +2768,20 @@ animations_server <- function(
       
     })
     
-    # --- Création effective
-    # --- Création effective (remplacement complet) ---
-    # --- Création effective (COMPLET, version corrigée avec type_action_id côté agricole) ---
-    # R/mod_actions.R (Lignes 2108-2200 environ - Remplacer le bloc existant)
-    
+    # --- Création effective ---
+
     # Boutons « Enregistrer » désactivés tant que les champs obligatoires (*) ne
     # sont pas remplis (les 3 formulaires d'action + l'ajout de document).
     observe({
       toggle_submit_state(input, "af_create",   c("af_form_date", "af_form_type"))
       toggle_submit_state(input, "af_save",      c("af_edit_date", "af_edit_type"))
-      toggle_submit_state(input, "ag_edit_save", c("ag_edit_date", "ag_edit_type"))
       # Supprimer un document : actif seulement si une ligne est sélectionnée
       # (donc jamais actif sur une liste vide).
       shinyjs::toggleState("af_doc_delete",
                            condition = length(input$af_docs_table_rows_selected) == 1)
     })
 
-    # --- Écritures animations : helpers communs foncier/agricole -------------
-    # Tables cibles par domaine ("F" = foncier, "A" = agricole)
-    .af_tables <- function(domaine) {
-      if (identical(domaine, "A")) list(
-        anim = "gestcons.animation_contrat_agricole",
-        parc = "gestcons.animation_contrat_agricole_parcelles",
-        act  = "gestcons.animation_contrat_agricole_acteurs",
-        usr  = NULL,                                   # pas d'utilisateurs côté agricole
-        lib  = "agricole"
-      ) else list(
-        anim = "gestcons.animation_fonciere",
-        parc = "gestcons.animation_fonciere_parcelles",
-        act  = "gestcons.animation_fonciere_acteurs",
-        usr  = "gestcons.animation_fonciere_utilisateur",
-        lib  = "foncière"
-      )
-    }
+    # --- Écritures animations : helpers communs ------------------------------
 
     # (Ré)écrit une table de liaison (animation_id, <col>) : DELETE puis INSERT.
     # Motif auparavant recopié 5× (créations F/A, éditions F/A).
@@ -2892,41 +2801,34 @@ animations_server <- function(
       invisible(NULL)
     }
 
-    # Création d'une animation + liaisons, en une transaction. Les deux branches
-    # de af_create (~130 lignes en miroir) ne différaient que par les tables.
-    # domaine_id : celui de dico_domaine_action, pour animation_fonciere
-    # seulement ; la table agricole n'a pas cette colonne.
-    .af_insert_animation <- function(domaine, type_id, date_txt, desc_html,
-                                     parc_ids, sel_acteurs, sel_users, user_db_val,
-                                     domaine_id = NULL) {
-      t <- .af_tables(domaine)
-      avec_domaine <- !identical(domaine, "A")
-      if (avec_domaine && !isTRUE(suppressWarnings(as.integer(domaine_id)) %in% dico_domaine_action$id)) {
-        stop("domaine d'action inconnu.")
-      }
-      col_domaine <- DBI::SQL(if (avec_domaine) ", domaine_id" else "")
-      val_domaine <- DBI::SQL(if (avec_domaine) sprintf(", %d", as.integer(domaine_id)) else "")
+    # Création d'une action + liaisons, en une transaction. domaine_animation_id : un id
+    # de dico_domaine_animation, vérifié ici avant d'écrire.
+    .af_insert_animation <- function(domaine_animation_id, type_id, date_txt, desc_html,
+                                     parc_ids, sel_acteurs, sel_users, user_db_val) {
+      domaine_animation_id <- suppressWarnings(as.integer(domaine_animation_id))
+      if (!isTRUE(domaine_animation_id %in% dico_domaine_animation$id)) stop("domaine d'action inconnu.")
       anim_id <- NULL
       pool::poolWithTransaction(con, function(conn) {
         q_anim <- glue::glue_sql("
-          INSERT INTO {tbl}
-            (type_action_id, date, description,
-             cree_par, date_creation, modifie_par, date_modification{col_domaine})
+          INSERT INTO gestcons.animations
+            (type_action_id, date, description, domaine_animation_id,
+             cree_par, date_creation, modifie_par, date_modification)
           VALUES (
-            {type_id}, {date_txt}, {desc_html},
+            {type_id}, {date_txt}, {desc_html}, {domaine_animation_id},
             {user_db_val}, NOW(),
-            {user_db_val}, NOW(){val_domaine}
+            {user_db_val}, NOW()
           )
           RETURNING id
-        ", tbl = DBI::SQL(t$anim), .con = conn)
+        ", .con = conn)
         anim_id <<- safe_db_insert(conn, q_anim)
-        if (is.null(anim_id)) stop(paste0("Insertion de l'action ", t$lib, " échouée."))
+        if (is.null(anim_id)) stop("insertion de l'action échouée.")
 
-        .af_rewrite_links(conn, t$parc, "parcelle_id", anim_id, parc_ids,    delete_first = FALSE)
-        .af_rewrite_links(conn, t$act,  "acteur_id",   anim_id, sel_acteurs, delete_first = FALSE)
-        if (!is.null(t$usr)) {
-          .af_rewrite_links(conn, t$usr, "utilisateur_id", anim_id, sel_users, delete_first = FALSE)
-        }
+        .af_rewrite_links(conn, "gestcons.animation_parcelles",   "parcelle_id",
+                          anim_id, parc_ids,    delete_first = FALSE)
+        .af_rewrite_links(conn, "gestcons.animation_acteurs",     "acteur_id",
+                          anim_id, sel_acteurs, delete_first = FALSE)
+        .af_rewrite_links(conn, "gestcons.animation_utilisateurs", "utilisateur_id",
+                          anim_id, sel_users,   delete_first = FALSE)
       })
       anim_id
     }
@@ -2952,20 +2854,13 @@ animations_server <- function(
       # 3) Parcelles sélectionnées -> ids
       parc_ids <- .af_codes_to_parcelle_ids(af_site_id(), af_new_selected())
       
-      # 4) Détermination du domaine cible : "A" (table agricole), ou l'id d'un
-      #    domaine de dico_domaine_action (table animation_fonciere).
-      choix_domaine <- input$af_form_domaine
-      domaine_cible <- if (identical(choix_domaine, "A")) "A" else "F"
-      lib_domaine   <- if (domaine_cible == "A") "Agricole" else .af_lib_domaine(choix_domaine)
+      # 4) Domaine : un id de dico_domaine_animation
+      lib_domaine <- .af_lib_domaine(input$af_form_domaine)
       user_db_val <- user_to_db()
       
-      # =======================================================
-      # Création (foncier OU agricole) — helper commun
-      # =======================================================
       anim_id <- tryCatch(
         .af_insert_animation(
-          domaine     = domaine_cible,
-          domaine_id  = if (domaine_cible == "F") choix_domaine,
+          domaine_animation_id  = input$af_form_domaine,
           type_id     = as.integer(input$af_form_type),
           date_txt    = as.character(input$af_form_date),
           desc_html   = desc_html,
@@ -2991,10 +2886,6 @@ animations_server <- function(
       # modale : elle s'enregistre maintenant que l'action a un id — c'est ce
       # que fait déjà « 💾 Enregistrer » en édition. Sans fichier choisi,
       # l'appel ne fait rien.
-      # ⚠️ af_docs_kind doit refléter le domaine créé : les écritures de
-      # documents lisent cette valeur — sans ça, une valeur périmée d'un 📎
-      # consulté auparavant enverrait la PJ dans la table de l'autre domaine.
-      af_docs_kind(domaine_cible)
       af_docs_anim_id(anim_id)
       .af_upload_pending_doc()
 
@@ -3016,7 +2907,7 @@ animations_server <- function(
       debug_print("============observeEvent(input$af_row_click")
       
       # --- Helper : Formatage Lecture Seule (Champ : Valeur) ---
-      format_read_only_data <- function(det, acteurs_df, pre_sel_ids, utilisateurs_df, pre_user_ids, kind) {
+      format_read_only_data <- function(det, acteurs_df, pre_sel_ids, utilisateurs_df, pre_user_ids) {
         req(nrow(det) == 1)
         
         # 1. Type d'action
@@ -3026,12 +2917,9 @@ animations_server <- function(
         acteurs_noms <- acteurs_df$label[acteurs_df$id %in% pre_sel_ids]
         acteurs_aff <- if (length(acteurs_noms) > 0) paste(sort(acteurs_noms), collapse = ", ") else "Aucun acteur concerné"
         
-        # 3. Utilisateurs (libellés, uniquement pour Foncier)
-        utilisateurs_aff <- "N/A (Action Agricole)"
-        if (identical(kind, "F")) {
-          users_noms <- utilisateurs_df$label[utilisateurs_df$id %in% pre_user_ids]
-          utilisateurs_aff <- if (length(users_noms) > 0) paste(sort(users_noms), collapse = ", ") else "Aucun utilisateur CEN impliqué"
-        }
+        # 3. Utilisateurs (libellés)
+        users_noms <- utilisateurs_df$label[utilisateurs_df$id %in% pre_user_ids]
+        utilisateurs_aff <- if (length(users_noms) > 0) paste(sort(users_noms), collapse = ", ") else "Aucun utilisateur CEN impliqué"
         
         # 4. Description (HTML)
         # Saisie libre, Summernote offrant un bouton « codeview » : assainie
@@ -3039,16 +2927,14 @@ animations_server <- function(
         description_html <- assainir_html(det$description[1])
         if (!nzchar(description_html)) description_html <- "(Aucune description fournie)"
         
-        domaine_lib <- if (identical(kind, "F")) .af_lib_domaine(det$domaine_id[1]) else "Agricole"
+        domaine_lib <- .af_lib_domaine(det$domaine_animation_id[1])
 
         tagList(
           tags$p(tags$strong("📆 Date : "), as.character(det$date[1])),
           tags$p(tags$strong("🧭 Domaine : "), domaine_lib),
           tags$p(tags$strong("🎯 Type d’action : "), type_action_lib),
           tags$p(tags$strong("👥 Acteurs : "), htmltools::htmlEscape(acteurs_aff)),
-          if (identical(kind, "F")) {
-            tags$p(tags$strong("👤 Utilisateurs (CEN) : "), htmltools::htmlEscape(utilisateurs_aff))
-          },
+          tags$p(tags$strong("👤 Utilisateurs (CEN) : "), htmltools::htmlEscape(utilisateurs_aff)),
           tags$hr(),
           tags$h5("📝 Description :"),
           # La description est déjà en HTML, on l'affiche directement
@@ -3071,8 +2957,8 @@ animations_server <- function(
         af_edit_id(anim_id)
         
         det <- safe_db_query(con, glue::glue("
-              SELECT id, type_action_id, date, description, domaine_id
-              FROM gestcons.animation_fonciere
+              SELECT id, type_action_id, date, description, domaine_animation_id
+              FROM gestcons.animations
               WHERE id = {anim_id}
             "))
         if (nrow(det) == 0) {
@@ -3083,7 +2969,7 @@ animations_server <- function(
         # Parcelles de l'action foncière -> liste de contrats fonciers proposés
         pid_df <- safe_db_query(con, glue::glue("
               SELECT parcelle_id
-              FROM gestcons.animation_fonciere_parcelles
+              FROM gestcons.animation_parcelles
               WHERE animation_id = {anim_id}
             "))
         parc_ids <- if (nrow(pid_df)) as.integer(pid_df$parcelle_id) else integer(0)
@@ -3101,7 +2987,7 @@ animations_server <- function(
         acteurs_choices <- if (nrow(acteurs_df)) setNames(acteurs_df$id, acteurs_df$label) else c()
         
         pre_sel <- safe_db_query(con, glue::glue("
-              SELECT acteur_id FROM gestcons.animation_fonciere_acteurs
+              SELECT acteur_id FROM gestcons.animation_acteurs
               WHERE animation_id = {anim_id}
             "))
         pre_sel_ids <- if (nrow(pre_sel)) pre_sel$acteur_id else integer(0)
@@ -3120,7 +3006,7 @@ animations_server <- function(
                        NULLIF(u.email,''),
                        'Utilisateur #'||afu.utilisateur_id::text
                      ) AS label
-              FROM gestcons.animation_fonciere_utilisateur afu
+              FROM gestcons.animation_utilisateurs afu
               LEFT JOIN gestcons.dico_utilisateur u ON u.id = afu.utilisateur_id
               WHERE afu.animation_id = {anim_id}
               ORDER BY u.nom, u.prenom, u.email
@@ -3135,14 +3021,13 @@ animations_server <- function(
         }
 
         # Alimente la section 📎 Documents embarquée dans la modale
-        af_docs_kind("F")
         af_docs_anim_id(anim_id)
         af_doc_uploader_nonce(isolate(af_doc_uploader_nonce()) + 1)
         af_docs_reload(isolate(af_docs_reload()) + 1)
 
         showModal(modalDialog(
           title = paste0(if(is_editor) "✏️ Modifier l’action #" else "👁️ Détails de l’action #", anim_id,
-                         " (", .af_lib_domaine(det$domaine_id[1]), ")"),
+                         " (", .af_lib_domaine(det$domaine_animation_id[1]), ")"),
           size = "l", easyClose = TRUE,
           footer = if (is_editor) {
             tagList(
@@ -3164,11 +3049,10 @@ animations_server <- function(
               # --- CONTENU ÉDITEUR (FORMULAIRE) ---
               tagList(
                 dateInput(ns("af_edit_date"), "📆 Date *", value = as.Date(det$date[1])),
-                # Sans Agricole : une action ne change pas de table.
                 radioButtons(
                   ns("af_edit_domaine"), "Domaine de l'action :",
-                  choices  = .af_choix_domaines(avec_agricole = FALSE),
-                  selected = as.character(det$domaine_id[1]),
+                  choices  = .af_choix_domaines(),
+                  selected = as.character(det$domaine_animation_id[1]),
                   inline   = TRUE
                 ),
                 selectInput(
@@ -3178,7 +3062,7 @@ animations_server <- function(
                 ),
                 selectizeInput(
                   ns("af_edit_acteurs"),
-                  "Acteurs fonciers",
+                  "Acteurs concernés",
                   choices = acteurs_choices,
                   selected = pre_sel_ids,
                   multiple = TRUE,
@@ -3201,7 +3085,7 @@ animations_server <- function(
               )
             } else {
               # --- CONTENU LECTURE SEULE ---
-              format_read_only_data(det, acteurs_df, pre_sel_ids, utilisateurs_df, pre_user_ids, kind = "F")
+              format_read_only_data(det, acteurs_df, pre_sel_ids, utilisateurs_df, pre_user_ids)
             },
             # 📎 Gestion des documents intégrée à la modale de l'action
             .af_docs_section(is_editor)
@@ -3215,170 +3099,9 @@ animations_server <- function(
             value = as.character(desc_html)
           ))
         }
-      } else if (grepl("^A:", raw_id)) {
-        # ====== ÉDITION AGRICOLE ======
-        ag_id <- as.integer(sub("^A:", "", raw_id))
-        
-        det <- safe_db_query(con, glue::glue("
-              SELECT id, type_action_id, date, description
-              FROM gestcons.animation_contrat_agricole
-              WHERE id = {ag_id}
-            "))
-        if (nrow(det) == 0) {
-          showToast("error", "Introuvable", paste0("Aucune action agricole #", ag_id))
-          return()
-        }
-        
-        
-        # Parcelles de l'action agricole -> liste de contrats agricoles proposés
-        pid_df <- safe_db_query(con, glue::glue("
-              SELECT parcelle_id
-              FROM gestcons.animation_contrat_agricole_parcelles
-              WHERE animation_id = {ag_id}
-            "))
-        parc_ids <- if (nrow(pid_df)) paste(unique(as.integer(pid_df$parcelle_id)), collapse = ",") else ""
-        choices_agri <- c()
-        if (nzchar(parc_ids)) {
-          df_ca <- safe_db_query(con, glue::glue("
-                SELECT DISTINCT ca.id, ca.nom
-                FROM gestcons.contrats_agricoles ca
-                JOIN gestcons.contrats_agricoles_parcelles cap ON cap.contrat_agri_id = ca.id
-                WHERE cap.parcelle_id IN ({parc_ids})
-                ORDER BY ca.nom
-              "))
-          if (nrow(df_ca))
-            choices_agri <- setNames(paste0("A:", df_ca$id), sprintf("🌾 [Agricole] %s", df_ca$nom))
-        }
-        pre_val <- ""
-        
-        # Acteurs (liste + présélection)
-        acteurs_df <- safe_db_query(con, "
-              SELECT id, trim(coalesce(nullif(prenom,''),'') || ' ' || coalesce(nullif(nom,''),'')) AS label
-              FROM gestcons.dico_acteurs_fonciers_agricoles
-              ORDER BY nom, prenom
-            ")
-        acteurs_choices <- if (nrow(acteurs_df)) setNames(acteurs_df$id, acteurs_df$label) else c()
-        
-        pre_sel <- safe_db_query(con, glue::glue("
-              SELECT acteur_id FROM gestcons.animation_contrat_agricole_acteurs
-              WHERE animation_id = {ag_id}
-            "))
-        pre_sel_ids <- if (nrow(pre_sel)) pre_sel$acteur_id else integer(0)
-        
-        utilisateurs_df <- dico_utilisateur() # Pour le helper (même si non utilisé pour l'Agri)
-
-        # Alimente la section 📎 Documents embarquée dans la modale
-        af_docs_kind("A")
-        af_docs_anim_id(ag_id)
-        af_doc_uploader_nonce(isolate(af_doc_uploader_nonce()) + 1)
-        af_docs_reload(isolate(af_docs_reload()) + 1)
-
-        showModal(modalDialog(
-          title = paste0(if(is_editor) "✏️ Modifier l’action agricole #" else "👁️ Détails de l’action agricole #", ag_id),
-          size  = "l", easyClose = TRUE,
-          footer = if (is_editor) {
-            tagList(
-              actionButton(ns("ag_delete"), "🗑 Supprimer", class = "btn-danger"),
-              actionButton(ns("ag_edit_save"), "💾 Enregistrer", class = "btn-primary")  # actif : champs pré-remplis (cf. af_create)
-            )
-          } else {
-            tagList(
-              if (isTRUE(is_editor_on_site_rv()))
-                actionButton(ns("af_view_edit"), "✏️ Modifier", class = "btn-primary")
-            )
-          },
-          fluidPage(
-            # 💡 NOUVEAU : Affichage conditionnel
-            if (is_editor) {
-              # --- CONTENU ÉDITEUR (FORMULAIRE) ---
-              tagList(
-                dateInput(ns("ag_edit_date"), "📆 Date *", value = as.Date(det$date[1])),
-                selectInput(
-                  ns("ag_edit_type"), "Type d’action *",
-                  choices = setNames(dico_type_action_animation$id, dico_type_action_animation$libelle),
-                  selected = det$type_action_id[1]
-                ),
-                selectizeInput(
-                  ns("ag_edit_acteurs"),
-                  "Acteurs agricoles",
-                  choices = acteurs_choices,
-                  selected = pre_sel_ids,
-                  multiple = TRUE,
-                  options = list(placeholder = "Sélectionnez…", plugins = list("remove_button"))
-                ),
-                tags$label(`for` = ns("ag_edit_description"), "Description"),
-                tags$textarea(
-                  id    = ns("ag_edit_description"),
-                  class = "form-control summernote",
-                  rows  = 8
-                )
-              )
-            } else {
-              # --- CONTENU LECTURE SEULE ---
-              format_read_only_data(det, acteurs_df, pre_sel_ids, utilisateurs_df, pre_user_ids, kind = "A")
-            },
-            # 📎 Gestion des documents intégrée à la modale de l'action
-            .af_docs_section(is_editor)
-          )
-        ))
-        # pré-remplissage Summernote (seulement si is_editor est VRAI)
-        if (is_editor) {
-          desc_html <- det$description[1]; if (is.na(desc_html)) desc_html <- ""
-          session$sendCustomMessage("setSummernoteContent", list(
-            id = ns("ag_edit_description"),
-            value = as.character(desc_html)
-          ))
-        }
       }
     })
     
-    # Enregistrer une action AGRICOLE
-    observeEvent(input$ag_edit_save, {
-      req(input$ag_edit_date, input$ag_edit_type)
-      desc_edit <- input$ag_edit_description
-      if (is.null(desc_edit) || is.na(desc_edit)) desc_edit <- ""
-      desc_edit <- gsub("&nbsp;?", " ", desc_edit, perl = TRUE)
-      
-      # Récupération de l'id depuis le titre de la modale n'étant pas fiable, on le re-dérive du dernier clic
-      raw_id <- as.character(isolate(input$af_row_click$id))
-      ag_id  <- as.integer(sub("^A:", "", raw_id))
-      
-      user_db_val <- user_to_db()
-      
-      # Même défaut que l'action foncière : l'UPDATE et la réécriture des
-      # acteurs étaient validés séparément, et le bandeau de succès
-      # s'affichait quoi qu'il arrive.
-      tx_ok <- tryCatch({
-        pool::poolWithTransaction(con, function(conn) {
-          tx_execute(conn, glue::glue_sql("
-                UPDATE gestcons.animation_contrat_agricole
-                SET type_action_id    = {as.integer(input$ag_edit_type)},
-                    date              = {as.character(input$ag_edit_date)},
-                    description       = {desc_edit},
-                    modifie_par       = {user_db_val},
-                    date_modification = NOW()
-                WHERE id = {ag_id}
-              ", .con = conn))
-          # Réécriture ACTEURS (agricole)
-          .af_rewrite_links(conn, "gestcons.animation_contrat_agricole_acteurs", "acteur_id",
-                            ag_id, input$ag_edit_acteurs)
-        })
-        TRUE
-      }, error = function(e) {
-        showToast("error", "Enregistrement impossible", conditionMessage(e))
-        FALSE
-      })
-      if (!isTRUE(tx_ok)) return(invisible(NULL))
-      showToast("success", "Action agricole", "✅ Modifications enregistrées.")
-      log_action(session, current_user_rv, paste0("Modification de l'action agricole #", ag_id))
-      # Enregistre aussi la PJ chargée dans la section Documents, le cas échéant.
-      .af_upload_pending_doc()
-    })
-    
-    # Fermer la modale agricole
-    # (Rien à faire à la fermeture du modal : af_save et ag_edit_save rechargent
-    # déjà le tableau au moment de l'enregistrement, et fermer sans enregistrer
-    # ne change rien.)
     
     # --- Suppression d'une action : confirmation obligatoire --------------
     # La confirmation REMPLACE la modale d'édition (Shiny n'empile pas les
@@ -3403,7 +3126,7 @@ animations_server <- function(
 
     observeEvent(input$af_delete, {
       anim_id <- af_edit_id(); req(anim_id)
-      nb_docs <- nrow(docs_fetch(con, "gestcons.docs_animation_fonciere", "animation_id", anim_id))
+      nb_docs <- nrow(docs_fetch(con, "gestcons.docs_animations", "animation_id", anim_id))
       .af_confirm_delete(
         quoi       = sprintf("l'action <strong>n°%d</strong> (%s)", anim_id,
                              htmltools::htmlEscape(.af_lib_domaine_action(anim_id))),
@@ -3412,18 +3135,6 @@ animations_server <- function(
       )
     })
 
-    observeEvent(input$ag_delete, {
-      raw_id <- as.character(isolate(input$af_row_click$id))
-      req(nzchar(raw_id))
-      ag_id <- suppressWarnings(as.integer(sub("^A:", "", raw_id)))
-      req(!is.na(ag_id))
-      nb_docs <- nrow(docs_fetch(con, "gestcons.docs_animation_agricole", "animation_id", ag_id))
-      .af_confirm_delete(
-        quoi       = sprintf("l'action agricole <strong>n°%d</strong>", ag_id),
-        nb_docs    = nb_docs,
-        confirm_id = "ag_delete_confirm"
-      )
-    })
 
     # Annulation : retour à la fiche d'édition, par le même canal que le bouton
     # « ✏️ Modifier » de la fiche de consultation.
@@ -3435,8 +3146,7 @@ animations_server <- function(
         session$ns("af_row_click"), raw))
     })
 
-    # Supprimer une action AGRICOLE (après confirmation)
-        #' Suppression d'une action, foncière ou agricole.
+    #' Suppression d'une action.
     #'
     #' ⚠️ UNE transaction pour toutes les lignes, les fichiers ENSUITE. Avant,
     #' trois DELETE partaient sur le pool, chacun pour soi, et safe_db_execute
@@ -3449,9 +3159,11 @@ animations_server <- function(
     #' vers un fichier disparu — si.
     #'
     #' Les documents sont lus AVANT la transaction, pour garder leurs chemins.
-    #' Fichier par fichier, jamais le dossier : animation_{id} est PARTAGÉ entre
-    #' foncier et agricole, une action de l'autre domaine et de même
-    #' identifiant numérique pouvant y avoir les siens. Documents, acteurs et
+    #' Fichier par fichier, jamais le dossier : les anciens dossiers
+    #' animation_{id} étaient partagés entre les actions foncières et agricoles
+    #' de même numéro, et une action peut avoir ses documents dans deux
+    #' dossiers (animation_A_<n°> d'avant la fusion, animation_F_<n°> depuis,
+    #' cf. .af_upload_pending_doc). Documents, acteurs et
     #' utilisateurs suivent aussi l'action en cascade ; ils sont supprimés
     #' explicitement pour que la liste se lise ici.
     .supprimer_action <- function(id, table, liens, docs_table) {
@@ -3483,28 +3195,6 @@ animations_server <- function(
       TRUE
     }
 
-    observeEvent(input$ag_delete_confirm, {
-      shinybusy::show_modal_spinner(spin = "circle", color = COULEUR_SPINNER,
-                                    text = "💾 Suppression en cours...")
-      on.exit(shinybusy::remove_modal_spinner(), add = TRUE)
-
-      raw_id <- as.character(isolate(input$af_row_click$id))
-      ag_id  <- suppressWarnings(as.integer(sub("^A:", "", raw_id)))
-      if (length(ag_id) != 1 || is.na(ag_id)) return(invisible(NULL))
-
-      ok <- .supprimer_action(
-        id = ag_id, table = "gestcons.animation_contrat_agricole",
-        liens = c("gestcons.animation_contrat_agricole_parcelles",
-                  "gestcons.animation_contrat_agricole_acteurs"),
-        docs_table = "gestcons.docs_animation_agricole")
-      # La liste est rafraîchie dans les deux cas : un échec peut tenir à une
-      # action déjà supprimée ailleurs.
-      removeModal()
-      af_table_reload(isolate(af_table_reload()) + 1)
-      if (!isTRUE(ok)) return(invisible(NULL))
-      showToast("warning", "Action supprimée", "🗑 Action agricole supprimée.")
-      log_action(session, current_user_rv, paste0("Suppression de l'action agricole #", ag_id))
-    })
     
     
     
@@ -3524,7 +3214,7 @@ animations_server <- function(
         desc_edit <- gsub("&nbsp;?", " ", desc_edit, perl = TRUE)
         
         user_db_val <- user_to_db()
-        domaine_id  <- suppressWarnings(as.integer(input$af_edit_domaine))
+        domaine_animation_id <- suppressWarnings(as.integer(input$af_edit_domaine))
         
         # Les trois écritures — l'action, ses utilisateurs, ses acteurs — étaient
         # validées séparément sur le pool. Un échec sur la seconde laissait
@@ -3533,27 +3223,27 @@ animations_server <- function(
         # .af_rewrite_links prend déjà une connexion en argument : il suffit de
         # lui passer celle de la transaction.
         tryCatch({
-          if (!isTRUE(domaine_id %in% dico_domaine_action$id)) stop("domaine d'action inconnu.")
+          if (!isTRUE(domaine_animation_id %in% dico_domaine_animation$id)) stop("domaine d'action inconnu.")
           pool::poolWithTransaction(con, function(conn) {
             q <- glue::glue_sql("
-                  UPDATE gestcons.animation_fonciere
-                  SET type_action_id    = {as.integer(input$af_edit_type)},
-                      domaine_id        = {domaine_id},
-                      date              = {as.character(input$af_edit_date)},
-                      description       = {desc_edit},
-                      modifie_par       = {user_db_val},
-                      date_modification = NOW()
+                  UPDATE gestcons.animations
+                  SET type_action_id       = {as.integer(input$af_edit_type)},
+                      domaine_animation_id = {domaine_animation_id},
+                      date                 = {as.character(input$af_edit_date)},
+                      description          = {desc_edit},
+                      modifie_par          = {user_db_val},
+                      date_modification    = NOW()
                   WHERE id = {af_edit_id()}
                 ", .con = conn)
             tx_execute(conn, q); incProgress(0.4)
         
             # Réécriture UTILISATEURS
-            .af_rewrite_links(conn, "gestcons.animation_fonciere_utilisateur", "utilisateur_id",
+            .af_rewrite_links(conn, "gestcons.animation_utilisateurs", "utilisateur_id",
                               af_edit_id(), input$af_edit_utilisateurs)
             incProgress(0.3)
         
             # Réécriture ACTEURS
-            .af_rewrite_links(conn, "gestcons.animation_fonciere_acteurs", "acteur_id",
+            .af_rewrite_links(conn, "gestcons.animation_acteurs", "acteur_id",
                               af_edit_id(), input$af_edit_acteurs)
             incProgress(0.3)
           })
@@ -3568,7 +3258,11 @@ animations_server <- function(
       # ❗️Ne pas fermer la modale ici
       showToast("success", "Action mise à jour", "✅ Modifications enregistrées.")
       log_action(session, current_user_rv,
-                 paste0("Modification de l'action #", af_edit_id(), " (", .af_lib_domaine(domaine_id), ")"))
+                 paste0("Modification de l'action #", af_edit_id(), " (", .af_lib_domaine(domaine_animation_id), ")"))
+      # Le tableau sous la carte montre le domaine, la date et les utilisateurs
+      # de l'action : il se recharge, modale ouverte, comme après une pièce
+      # jointe (qui le recharge aussi : Shiny ne recalcule qu'une fois).
+      af_table_reload(isolate(af_table_reload()) + 1)
       # Enregistre aussi la PJ chargée dans la section Documents, le cas échéant.
       .af_upload_pending_doc()
     })
@@ -3600,11 +3294,11 @@ animations_server <- function(
       lib_domaine <- .af_lib_domaine_action(anim_id)   # lu avant que l'action disparaisse
 
       ok <- .supprimer_action(
-        id = anim_id, table = "gestcons.animation_fonciere",
-        liens = c("gestcons.animation_fonciere_parcelles",
-                  "gestcons.animation_fonciere_utilisateur",
-                  "gestcons.animation_fonciere_acteurs"),
-        docs_table = "gestcons.docs_animation_fonciere")
+        id = anim_id, table = "gestcons.animations",
+        liens = c("gestcons.animation_parcelles",
+                  "gestcons.animation_utilisateurs",
+                  "gestcons.animation_acteurs"),
+        docs_table = "gestcons.docs_animations")
       removeModal()
       af_table_reload(isolate(af_table_reload()) + 1)
       if (!isTRUE(ok)) return(invisible(NULL))
@@ -3621,10 +3315,7 @@ animations_server <- function(
     })
     
     # Pièces jointes : composant commun (helpers.R) paramétré par la table
-    .af_doc_table <- function() {
-      kind <- isolate(af_docs_kind()) %||% "F"
-      if (identical(kind, "A")) "gestcons.docs_animation_agricole" else "gestcons.docs_animation_fonciere"
-    }
+    .af_doc_table <- function() "gestcons.docs_animations"
 
     .af_fetch_docs <- function(anim_id) {
       docs_fetch(con, .af_doc_table(), "animation_id", anim_id)
@@ -3634,8 +3325,8 @@ animations_server <- function(
     # Section « 📎 Documents » embarquée dans la modale d'édition d'une action
     # (remplace l'ancienne modale dédiée ouverte par le lien 📎 du tableau).
     # Réutilise les composants existants (af_docs_table, af_doc_uploader,
-    # observer af_doc_delete), pilotés par af_docs_anim_id /
-    # af_docs_kind — à renseigner AVANT d'ouvrir la modale.
+    # observer af_doc_delete), pilotés par af_docs_anim_id — à renseigner
+    # AVANT d'ouvrir la modale.
     # `existing` : à la création, l'action n'a pas encore d'id — ni documents
     # déjà joints, ni suppression possible ; seul l'ajout a un sens.
     # `save_label` nomme le bouton qui enregistrera la pièce jointe.
@@ -3669,6 +3360,12 @@ animations_server <- function(
     # Appelée à l'enregistrement de l'action (création comme édition) : la PJ
     # est optionnelle, l'absence de fichier n'est donc pas une erreur.
     # Renvoie TRUE si un fichier a été enregistré.
+    # Dossier animation_F_<n°> pour toute action, quel que soit son domaine :
+    # le n° est unique depuis la fusion des tables, et « F » est le nom
+    # historique des dossiers des actions foncières, gardé plutôt que d'en
+    # créer un troisième. Aucun dossier animation_F_ ne porte un n° d'action
+    # agricole (vérifié sur les deux instances le 2026-12-18) ; leurs anciens
+    # documents restent dans animation_A_<n°>, l'url de chacun le dit.
     .af_upload_pending_doc <- function() {
       if (!isTruthy(af_docs_anim_id())) return(FALSE)
       file <- input$af_doc_file
@@ -3676,10 +3373,9 @@ animations_server <- function(
         return(FALSE)
       }
       anim_id <- af_docs_anim_id()
-      kind    <- isolate(af_docs_kind()) %||% "F"
       ok <- tryCatch({
         docs_add(con, docs_root, .af_doc_table(), "animation_id", anim_id,
-                 subdir = sprintf("animation_%s_%d", kind, anim_id),
+                 subdir = sprintf("animation_F_%d", anim_id),
                  file = file, type = input$af_doc_type, remarque = input$af_doc_remarque)
         TRUE
       }, error = function(e) {
@@ -3688,7 +3384,7 @@ animations_server <- function(
       })
       if (!ok) return(FALSE)
       log_action(session, current_user_rv,
-                 paste0("Action ", kind, " #", anim_id, " : pièce jointe ajoutée"))
+                 paste0("Action #", anim_id, " : pièce jointe ajoutée"))
       showToast("success", "Document enregistré", "📎 Pièce jointe ajoutée à l'action.")
       af_docs_reload(isolate(af_docs_reload()) + 1)
       af_table_reload(isolate(af_table_reload()) + 1)
@@ -3706,7 +3402,7 @@ animations_server <- function(
         size = "l", easyClose = TRUE,
         footer = NULL,   # fermeture par la croix de l'en-tête
         fluidPage(
-          h5("Ce module vous permet de gérer les actions (foncier, agricole, partenariat, veille-surveillance, travaux de restauration) des sites conservatoires que vous gérez."),
+          h5("Ce module vous permet de gérer les actions (foncières, agricoles, de partenariat, de veille-surveillance de site, de travaux de restauration) des sites conservatoires que vous gérez."),
           h5("Une fois le site sélectionné, la carte affiche ses parcelles et le tableau, sous la carte, les actions portées par celles qui sont à l'écran."),
           h5("Vous pouvez alors soit modifier une des actions existantes en la sélectionnant dans la liste ou en créer de nouvelles en cliquant sur le bouton \"NOUVELLE ACTION\"."),
           
@@ -3788,8 +3484,7 @@ animations_server <- function(
 
       # Si on édite une action existante, recharge sa couche rouge
       if (!is.null(af_edit_id())) {
-        kind <- af_edit_kind() %||% "F"  # "F" ou "A"
-        anim_sf <- .af_fetch_anim_parcelles(sid, af_edit_id(), kind)
+        anim_sf <- .af_fetch_anim_parcelles(sid, af_edit_id())
         af_anim_parcelles(anim_sf)
       }
       

@@ -91,29 +91,20 @@ queries <- list(
     WHERE d.url IS NOT NULL AND d.url <> '' AND d.url NOT ILIKE 'http%%'
     GROUP BY d.id, d.url", agg)),
 
-  # 3. Pièces jointes animations foncières : animation -> parcelles -> site
-  list(table = "docs_animation_fonciere", sql = sprintf("
+  # 3. Pièces jointes des actions, tous domaines (une seule table depuis la
+  #    fusion, scripts/migration_fusion_animations.sql) : action -> parcelles
+  #    -> site
+  list(table = "docs_animations", sql = sprintf("
     SELECT d.id::text AS id, d.url AS url, %s
-    FROM gestcons.docs_animation_fonciere d
-    LEFT JOIN gestcons.animation_fonciere_parcelles afp ON afp.animation_id = d.animation_id
-    LEFT JOIN gestcons.parcelles p ON p.id = afp.parcelle_id
-    LEFT JOIN gestcons.sites s   ON s.id = p.site_id
-    LEFT JOIN gestcons.dico_cen dc ON dc.id::varchar = s.gestionnaire_site
-    WHERE d.url IS NOT NULL AND d.url <> '' AND d.url NOT ILIKE 'http%%'
-    GROUP BY d.id, d.url", agg)),
-
-  # 4. Pièces jointes animations agricoles : animation -> parcelles -> site
-  list(table = "docs_animation_agricole", sql = sprintf("
-    SELECT d.id::text AS id, d.url AS url, %s
-    FROM gestcons.docs_animation_agricole d
-    LEFT JOIN gestcons.animation_contrat_agricole_parcelles ap ON ap.animation_id = d.animation_id
+    FROM gestcons.docs_animations d
+    LEFT JOIN gestcons.animation_parcelles ap ON ap.animation_id = d.animation_id
     LEFT JOIN gestcons.parcelles p ON p.id = ap.parcelle_id
     LEFT JOIN gestcons.sites s   ON s.id = p.site_id
     LEFT JOIN gestcons.dico_cen dc ON dc.id::varchar = s.gestionnaire_site
     WHERE d.url IS NOT NULL AND d.url <> '' AND d.url NOT ILIKE 'http%%'
     GROUP BY d.id, d.url", agg)),
 
-  # 5. Documents de gestion : doc_gestion -> docs_gestion_sites -> site
+  # 4. Documents de gestion : doc_gestion -> docs_gestion_sites -> site
   list(table = "doc_gestion", sql = sprintf("
     SELECT d.id::text AS id, d.url_doc_gestion AS url, %s
     FROM gestcons.doc_gestion d
@@ -124,7 +115,7 @@ queries <- list(
       AND d.url_doc_gestion NOT ILIKE 'http%%'
     GROUP BY d.id, d.url_doc_gestion", agg)),
 
-  # 6. Documents d'évaluation : -> doc_gestion -> docs_gestion_sites -> site
+  # 5. Documents d'évaluation : -> doc_gestion -> docs_gestion_sites -> site
   list(table = "doc_evaluation_doc_gestion", sql = sprintf("
     SELECT d.doc_gestion_id::text AS id, d.url_doc_evaluation AS url, %s
     FROM gestcons.doc_evaluation_doc_gestion d

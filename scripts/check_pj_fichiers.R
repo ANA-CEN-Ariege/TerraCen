@@ -69,8 +69,7 @@ message("Connecté à ", Sys.getenv("DB_NAME"), "@", Sys.getenv("DB_HOST"), "\n"
 ## Les animations/contrats passent par une table de jonction parcelles
 ## (une PJ peut concerner plusieurs parcelles -> plusieurs sites possibles).
 SITE_JOINS <- list(
-  docs_animation_fonciere    = list(j = "gestcons.animation_fonciere_parcelles",        jfk = "animation_id",    tfk = "animation_id",    via_parc = TRUE),
-  docs_animation_agricole    = list(j = "gestcons.animation_contrat_agricole_parcelles", jfk = "animation_id",    tfk = "animation_id",    via_parc = TRUE),
+  docs_animations            = list(j = "gestcons.animation_parcelles",                  jfk = "animation_id",    tfk = "animation_id",    via_parc = TRUE),
   docs_contrat_foncier       = list(j = "gestcons.contrats_foncier_parcelles",           jfk = "contrat_id",      tfk = "contrat_id",      via_parc = TRUE),
   docs_contrat_agricole      = list(j = "gestcons.contrats_agricoles_parcelles",         jfk = "contrat_agri_id", tfk = "contrat_id",      via_parc = TRUE),
   doc_gestion                = list(j = "gestcons.docs_gestion_sites",                    jfk = "doc_gestion_id",  tfk = "id",              via_parc = FALSE),
@@ -96,9 +95,11 @@ site_subquery_for <- function(tbl) {
 }
 
 ## Pour les fichiers ORPHELINS : site déduit du dossier (préfixe -> jonction).
+## Depuis la fusion des actions, animation_A_<n°> et animation_F_<n°> désignent
+## tous deux l'action <n°> de gestcons.animations (numéros gardés).
 FOLDER_JOINS <- list(
-  "animation_F" = list(j = "gestcons.animation_fonciere_parcelles",         jfk = "animation_id"),
-  "animation_A" = list(j = "gestcons.animation_contrat_agricole_parcelles", jfk = "animation_id"),
+  "animation_F" = list(j = "gestcons.animation_parcelles", jfk = "animation_id"),
+  "animation_A" = list(j = "gestcons.animation_parcelles", jfk = "animation_id"),
   "contrat_F"   = list(j = "gestcons.contrats_foncier_parcelles",           jfk = "contrat_id"),
   "contrat_A"   = list(j = "gestcons.contrats_agricoles_parcelles",         jfk = "contrat_agri_id")
 )
@@ -129,14 +130,20 @@ orphan_site_lookup <- function(rel_paths) {
 }
 
 ## ---- 1. Découverte des colonnes d'URL du schéma -----------------------------
-## Toute colonne texte nommée `url` ou `url_...` dans le schéma gestcons.
+## Toute colonne texte nommée `url` ou `url_...` d'une TABLE du schéma gestcons.
+## Les vues sont écartées : celles de compatibilité de la fusion des actions
+## (docs_animation_fonciere, docs_animation_agricole) relisent docs_animations,
+## et chaque document y serait compté deux fois.
 url_cols <- dbGetQuery(con, sprintf("
-  SELECT table_name, column_name
-  FROM information_schema.columns
-  WHERE table_schema = '%s'
-    AND data_type IN ('character varying', 'text', 'character')
-    AND (column_name = 'url' OR column_name LIKE 'url\\_%%' ESCAPE '\\')
-  ORDER BY table_name, column_name;", SCHEMA))
+  SELECT c.table_name, c.column_name
+  FROM information_schema.columns c
+  JOIN information_schema.tables t
+    ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+   AND t.table_type = 'BASE TABLE'
+  WHERE c.table_schema = '%s'
+    AND c.data_type IN ('character varying', 'text', 'character')
+    AND (c.column_name = 'url' OR c.column_name LIKE 'url\\_%%' ESCAPE '\\')
+  ORDER BY c.table_name, c.column_name;", SCHEMA))
 
 if (nrow(url_cols) == 0) stop("Aucune colonne d'URL trouvée dans le schéma ", SCHEMA)
 

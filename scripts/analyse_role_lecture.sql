@@ -662,16 +662,23 @@ COMMENT ON COLUMN gestcons.v_analyses_roles_sites.date_debut IS 'début de la p�
 COMMENT ON COLUMN gestcons.v_analyses_roles_sites.personne   IS 'prénom et nom ; l''adresse courriel n''est pas exposée';
 
 -- ---------------------------------------------------------------------------
--- L'animation foncière : une ligne par démarche
+-- Les actions : une ligne par action, tous domaines
 --
--- Les démarches que les salariés du CEN mènent auprès des propriétaires et
--- des exploitants — appel, courriel, rencontre, réunion, visite de terrain.
--- Mesuré le 2026-10-29 : 123 démarches de 2013 à 2026, dont 38 en 2026 ; 106
--- visent des parcelles (644 liens), toutes d'un seul site ou secteur à la
--- fois, et 17 n'en visent aucune (une réunion, un atelier).
+-- Les actions que les salariés du CEN mènent — appel, courriel, rencontre,
+-- réunion, visite de terrain —, souvent auprès des propriétaires et des
+-- exploitants. Mesuré le 2026-10-29 : 123 démarches foncières de 2013 à 2026,
+-- dont 38 en 2026 ; 106 visent des parcelles (644 liens), toutes d'un seul
+-- site ou secteur à la fois, et 17 n'en visent aucune (une réunion, un
+-- atelier).
+--
+-- Depuis la fusion des tables d'actions (scripts/migration_fusion_animations.sql),
+-- la vue lit gestcons.animations, qui porte les actions de tous les domaines :
+-- Foncière, Agricole, Partenariat, Veille-surveillance site, Travaux de
+-- restauration (colonne domaine, ajoutée en dernier). Au 2026-12-18 : 130
+-- foncières et 13 agricoles ; les agricoles n'y figuraient pas avant.
 --
 -- Ce que la vue N'EXPOSE PAS, et pourquoi :
---   - la DESCRIPTION de la démarche. Texte libre de 2 000 caractères en
+--   - la DESCRIPTION de l'action. Texte libre de 2 000 caractères en
 --     moyenne, jusqu'à 38 585 : des courriels collés entiers. Le résultat
 --     d'une requête part tel quel dans le prompt, et quelques lignes
 --     suffiraient à le remplir. Ce texte nomme en outre les personnes
@@ -682,7 +689,7 @@ COMMENT ON COLUMN gestcons.v_analyses_roles_sites.personne   IS 'prénom et nom 
 --   - le NOM des pièces jointes, dont certains portent un patronyme. Seul
 --     leur nombre est rendu.
 --
--- Les SALARIÉS qui ont mené la démarche sont nommés, comme dans
+-- Les SALARIÉS qui ont mené l'action sont nommés, comme dans
 -- v_analyses_roles_sites : des membres du CEN, déjà affichés partout dans
 -- l'application.
 -- ---------------------------------------------------------------------------
@@ -696,14 +703,16 @@ CREATE OR REPLACE VIEW gestcons.v_analyses_animations AS
          par.sites,
          COALESCE(act.n_proprietaires, 0) AS nb_proprietaires_contactes,
          COALESCE(act.n_agriculteurs, 0)  AS nb_agriculteurs_contactes,
-         COALESCE(doc.n, 0)               AS nb_documents
-  FROM gestcons.animation_fonciere a
+         COALESCE(doc.n, 0)               AS nb_documents,
+         dom.libelle                      AS domaine
+  FROM gestcons.animations a
   LEFT JOIN gestcons.dico_type_action_animation t ON t.id = a.type_action_id
+  LEFT JOIN gestcons.dico_domaine_animation dom ON dom.id = a.domaine_animation_id
   LEFT JOIN LATERAL (
     SELECT string_agg(btrim(COALESCE(u.prenom, '') || ' ' || COALESCE(u.nom, '')), ', '
                       ORDER BY u.nom, u.prenom) AS salaries,
            count(*)::int                        AS n
-      FROM gestcons.animation_fonciere_utilisateur au
+      FROM gestcons.animation_utilisateurs au
       JOIN gestcons.dico_utilisateur u ON u.id = au.utilisateur_id
      WHERE au.animation_id = a.id
   ) sal ON TRUE
@@ -713,7 +722,7 @@ CREATE OR REPLACE VIEW gestcons.v_analyses_animations AS
   LEFT JOIN LATERAL (
     SELECT count(*)::int                                         AS n,
            string_agg(DISTINCT pe.nom_site, ', ' ORDER BY pe.nom_site) AS sites
-      FROM gestcons.animation_fonciere_parcelles ap
+      FROM gestcons.animation_parcelles ap
       JOIN gestcons.parcelles_base pb ON pb.id = ap.parcelle_id AND pb.actif
       JOIN gestcons.v_analyses_perimetre pe ON pe.id = pb.site_id
      WHERE ap.animation_id = a.id
@@ -722,33 +731,34 @@ CREATE OR REPLACE VIEW gestcons.v_analyses_animations AS
   LEFT JOIN LATERAL (
     SELECT count(*) FILTER (WHERE ac.type_acteur_id = 2)::int AS n_proprietaires,
            count(*) FILTER (WHERE ac.type_acteur_id = 1)::int AS n_agriculteurs
-      FROM gestcons.animation_fonciere_acteurs aa
+      FROM gestcons.animation_acteurs aa
       JOIN gestcons.dico_acteurs_fonciers_agricoles ac ON ac.id = aa.acteur_id
      WHERE aa.animation_id = a.id
   ) act ON TRUE
   LEFT JOIN LATERAL (
     SELECT count(*)::int AS n
-      FROM gestcons.docs_animation_fonciere d
+      FROM gestcons.docs_animations d
      WHERE d.animation_id = a.id
   ) doc ON TRUE;
 
 COMMENT ON VIEW gestcons.v_analyses_animations IS
-  'Onglet Analyses : une ligne par démarche d''animation foncière — appel, courriel, rencontre, réunion, visite de terrain… — menée par des salariés du CEN auprès de propriétaires ou d''exploitants. Les personnes contactées ne sont jamais nommées, seulement comptées, et le contenu des échanges n''est pas accessible. Les parcelles visées, une par ligne, sont dans v_analyses_animations_parcelles.';
+  'Onglet Analyses : une ligne par action menée par des salariés du CEN — appel, courriel, rencontre, réunion, visite de terrain… —, dans l''un des cinq domaines de la colonne domaine (Foncière, Agricole, Partenariat, Veille-surveillance site, Travaux de restauration), souvent auprès de propriétaires ou d''exploitants. Les personnes contactées ne sont jamais nommées, seulement comptées, et le contenu des échanges n''est pas accessible. Les parcelles visées, une par ligne, sont dans v_analyses_animations_parcelles.';
 
-COMMENT ON COLUMN gestcons.v_analyses_animations.date_action                IS 'date de la démarche';
+COMMENT ON COLUMN gestcons.v_analyses_animations.date_action                IS 'date de l''action';
 COMMENT ON COLUMN gestcons.v_analyses_animations.type_action                IS 'Appel téléphonique, Envoi d''email, Rencontre individuelle, Réunion, Visite de terrain, Atelier…';
-COMMENT ON COLUMN gestcons.v_analyses_animations.salaries                   IS 'salariés du CEN qui ont mené la démarche, prénom et nom, séparés par des virgules — pour compter PAR salarié, dépaqueter avec unnest(string_to_array(salaries, '', ''))';
-COMMENT ON COLUMN gestcons.v_analyses_animations.nb_parcelles               IS 'parcelles visées ; 0 pour une démarche qui n''en vise aucune en particulier (réunion, atelier…)';
-COMMENT ON COLUMN gestcons.v_analyses_animations.sites                      IS 'sites ou secteurs dont relèvent les parcelles visées, séparés par des virgules ; vide si la démarche ne vise aucune parcelle';
-COMMENT ON COLUMN gestcons.v_analyses_animations.nb_proprietaires_contactes IS 'propriétaires contactés lors de la démarche — leur identité n''est pas accessible';
-COMMENT ON COLUMN gestcons.v_analyses_animations.nb_agriculteurs_contactes  IS 'exploitants agricoles contactés lors de la démarche — leur identité n''est pas accessible';
-COMMENT ON COLUMN gestcons.v_analyses_animations.nb_documents               IS 'pièces jointes à la démarche (compte-rendu, courrier, convention…) — leur contenu n''est pas accessible';
+COMMENT ON COLUMN gestcons.v_analyses_animations.salaries                   IS 'salariés du CEN qui ont mené l''action, prénom et nom, séparés par des virgules — pour compter PAR salarié, dépaqueter avec unnest(string_to_array(salaries, '', ''))';
+COMMENT ON COLUMN gestcons.v_analyses_animations.nb_parcelles               IS 'parcelles visées ; 0 pour une action qui n''en vise aucune en particulier (réunion, atelier…)';
+COMMENT ON COLUMN gestcons.v_analyses_animations.sites                      IS 'sites ou secteurs dont relèvent les parcelles visées, séparés par des virgules ; vide si l''action ne vise aucune parcelle';
+COMMENT ON COLUMN gestcons.v_analyses_animations.nb_proprietaires_contactes IS 'propriétaires contactés lors de l''action — leur identité n''est pas accessible';
+COMMENT ON COLUMN gestcons.v_analyses_animations.nb_agriculteurs_contactes  IS 'exploitants agricoles contactés lors de l''action — leur identité n''est pas accessible';
+COMMENT ON COLUMN gestcons.v_analyses_animations.nb_documents               IS 'pièces jointes à l''action (compte-rendu, courrier, convention…) — leur contenu n''est pas accessible';
+COMMENT ON COLUMN gestcons.v_analyses_animations.domaine                    IS 'domaine de l''action : Foncière, Agricole, Partenariat, Veille-surveillance site ou Travaux de restauration';
 
 -- ---------------------------------------------------------------------------
--- Le lien démarche-parcelle : une ligne par couple
+-- Le lien action-parcelle : une ligne par couple
 --
--- C'est par lui qu'une démarche se rattache à un site ou à un secteur, et
--- qu'on trouve les parcelles JAMAIS démarchées — celles de
+-- C'est par lui qu'une action se rattache à un site ou à un secteur, et
+-- qu'on trouve les parcelles JAMAIS visées par une action — celles de
 -- v_analyses_parcelles absentes d'ici. Volontairement maigre : la commune, la
 -- surface ou la priorité d'une parcelle se prennent dans v_analyses_parcelles,
 -- par parcelle_id, plutôt que d'être recopiées ici avec le risque de diverger.
@@ -766,18 +776,21 @@ CREATE OR REPLACE VIEW gestcons.v_analyses_animations_parcelles AS
          -- sens selon le type, on ne le lit qu'à travers lui.
          CASE WHEN pe.type_site = 'secteur' THEN 'secteur'
               WHEN pb.perimetre             THEN 'continuité'
-              ELSE 'site' END AS nature
-  FROM gestcons.animation_fonciere_parcelles ap
-  JOIN gestcons.animation_fonciere a ON a.id = ap.animation_id
+              ELSE 'site' END AS nature,
+         dom.libelle         AS domaine
+  FROM gestcons.animation_parcelles ap
+  JOIN gestcons.animations a ON a.id = ap.animation_id
   LEFT JOIN gestcons.dico_type_action_animation t ON t.id = a.type_action_id
+  LEFT JOIN gestcons.dico_domaine_animation dom ON dom.id = a.domaine_animation_id
   JOIN gestcons.parcelles_base pb ON pb.id = ap.parcelle_id AND pb.actif
   JOIN gestcons.v_analyses_perimetre pe ON pe.id = pb.site_id
   LEFT JOIN gestcons.dico_cadastre c ON pb.type_parcelle_id = 1 AND c.id = pb.parcellaire_id;
 
 COMMENT ON VIEW gestcons.v_analyses_animations_parcelles IS
-  'Onglet Analyses : une ligne par couple démarche d''animation foncière - parcelle visée. Une démarche y figure autant de fois qu''elle vise de parcelles : compter les animation_id DISTINCTS pour compter des démarches. Pour la commune, la surface ou la priorité d''une parcelle, joindre v_analyses_parcelles sur parcelle_id ; une parcelle de v_analyses_parcelles absente d''ici n''a jamais été démarchée.';
+  'Onglet Analyses : une ligne par couple action - parcelle visée, tous domaines (colonne domaine). Une action y figure autant de fois qu''elle vise de parcelles : compter les animation_id DISTINCTS pour compter des actions. Pour la commune, la surface ou la priorité d''une parcelle, joindre v_analyses_parcelles sur parcelle_id ; une parcelle de v_analyses_parcelles absente d''ici n''a jamais été visée par une action.';
 
-COMMENT ON COLUMN gestcons.v_analyses_animations_parcelles.nature IS '« site » (parcelle maîtrisée, sous contrat), « continuité » (rattachée à un site, sans contrat) ou « secteur » (parcelle d''un secteur d''intervention prioritaire)';
+COMMENT ON COLUMN gestcons.v_analyses_animations_parcelles.nature  IS '« site » (parcelle maîtrisée, sous contrat), « continuité » (rattachée à un site, sans contrat) ou « secteur » (parcelle d''un secteur d''intervention prioritaire)';
+COMMENT ON COLUMN gestcons.v_analyses_animations_parcelles.domaine IS 'domaine de l''action : Foncière, Agricole, Partenariat, Veille-surveillance site ou Travaux de restauration';
 
 -- ---------------------------------------------------------------------------
 -- Les documents de gestion : une ligne par couple document-site

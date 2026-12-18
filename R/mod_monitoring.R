@@ -2,7 +2,7 @@
 #' mod_monitoring.R
 #'
 #' Affiche, en barres groupées (pas mensuel), des métriques d'activité :
-#'   - Actions créées        : animation_fonciere + animation_contrat_agricole
+#'   - Actions créées        : animations (tous domaines)
 #'   - Contrats ajoutés       : contrats_fonciers + contrats_agricoles
 #'   - Docs de gestion        : docs_gestion_sites
 #'   - Modifications          : gestcons.audit_log (UPDATE) — toutes tables auditées, parcelles comprises
@@ -124,18 +124,11 @@ monitoring_server <- function(id, con, mode_sombre = shiny::reactive(FALSE)) {
       sql_actions <- glue::glue("
         SELECT date_trunc('month', d::timestamp)::date AS mois, site, count(DISTINCT eid)::int AS n FROM (
           SELECT af.date_creation AS d, s.libelle AS site, 'af'||af.id AS eid
-            FROM gestcons.animation_fonciere af
-            JOIN gestcons.animation_fonciere_parcelles afp ON afp.animation_id = af.id
+            FROM gestcons.animations af
+            JOIN gestcons.animation_parcelles afp ON afp.animation_id = af.id
             JOIN gestcons.parcelles_base p ON p.id = afp.parcelle_id
             JOIN gestcons.sites s ON s.id = p.site_id
            WHERE af.date_creation >= {start_q} AND af.date_creation < {end_q}{f_p}
-          UNION ALL
-          SELECT aca.date_creation, s.libelle, 'aca'||aca.id
-            FROM gestcons.animation_contrat_agricole aca
-            JOIN gestcons.animation_contrat_agricole_parcelles acap ON acap.animation_id = aca.id
-            JOIN gestcons.parcelles_base p ON p.id = acap.parcelle_id
-            JOIN gestcons.sites s ON s.id = p.site_id
-           WHERE aca.date_creation >= {start_q} AND aca.date_creation < {end_q}{f_p}
         ) t GROUP BY 1, 2 ORDER BY 1, 2")
 
       sql_contrats <- glue::glue("

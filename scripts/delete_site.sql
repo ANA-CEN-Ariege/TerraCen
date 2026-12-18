@@ -14,7 +14,7 @@
 -- ⚠️ test et prod partagent cette base : la suppression vaut pour la prod.
 --
 -- Ordre imposé par les clés étrangères, presque toutes en NO ACTION :
---   1. les six tables qui pointent vers parcelles_base (une septième,
+--   1. les cinq tables qui pointent vers parcelles_base (une sixième,
 --      parcelles_communes — les communes d’un périmètre manuel — suit en
 --      cascade)
 --   2. parcelles_base  (le déclencheur trg_del_perimetre_manuel purge au
@@ -49,11 +49,10 @@ CREATE TEMP TABLE lies AS
   UNION SELECT DISTINCT 'contrat agricole', x.contrat_agri_id
     FROM gestcons.contrats_agricoles_parcelles x
     JOIN gestcons.parcelles_base p ON p.id = x.parcelle_id JOIN cible c ON c.site_id = p.site_id
-  UNION SELECT DISTINCT 'action foncière', x.animation_id
-    FROM gestcons.animation_fonciere_parcelles x
-    JOIN gestcons.parcelles_base p ON p.id = x.parcelle_id JOIN cible c ON c.site_id = p.site_id
-  UNION SELECT DISTINCT 'action agricole', x.animation_id
-    FROM gestcons.animation_contrat_agricole_parcelles x
+  -- Les actions de tous les domaines sont dans animations depuis la fusion
+  -- des tables (scripts/migration_fusion_animations.sql).
+  UNION SELECT DISTINCT 'action', x.animation_id
+    FROM gestcons.animation_parcelles x
     JOIN gestcons.parcelles_base p ON p.id = x.parcelle_id JOIN cible c ON c.site_id = p.site_id;
 
 -- ---------- 2. INVENTAIRE AVANT ----------
@@ -72,9 +71,7 @@ UNION ALL SELECT 'liens de contrat foncier', count(*)::text FROM gestcons.contra
   JOIN gestcons.parcelles_base p ON p.id = x.parcelle_id, cible c WHERE p.site_id = c.site_id
 UNION ALL SELECT 'liens de contrat agricole', count(*)::text FROM gestcons.contrats_agricoles_parcelles x
   JOIN gestcons.parcelles_base p ON p.id = x.parcelle_id, cible c WHERE p.site_id = c.site_id
-UNION ALL SELECT 'actions foncières', count(*)::text FROM gestcons.animation_fonciere_parcelles x
-  JOIN gestcons.parcelles_base p ON p.id = x.parcelle_id, cible c WHERE p.site_id = c.site_id
-UNION ALL SELECT 'actions agricoles', count(*)::text FROM gestcons.animation_contrat_agricole_parcelles x
+UNION ALL SELECT 'liens d''action', count(*)::text FROM gestcons.animation_parcelles x
   JOIN gestcons.parcelles_base p ON p.id = x.parcelle_id, cible c WHERE p.site_id = c.site_id
 UNION ALL SELECT 'protections de parcelles', count(*)::text FROM gestcons.parcelles_protection x
   JOIN gestcons.parcelles_base p ON p.id = x.parcelle_id, cible c WHERE p.site_id = c.site_id
@@ -109,17 +106,14 @@ BEGIN;
 
 SET lock_timeout = '10s';
 
--- 3a. Les six tables qui pointent vers parcelles_base
+-- 3a. Les cinq tables qui pointent vers parcelles_base
 DELETE FROM gestcons.contrats_foncier_parcelles x
  USING gestcons.parcelles_base p, cible c
  WHERE x.parcelle_id = p.id AND p.site_id = c.site_id;
 DELETE FROM gestcons.contrats_agricoles_parcelles x
  USING gestcons.parcelles_base p, cible c
  WHERE x.parcelle_id = p.id AND p.site_id = c.site_id;
-DELETE FROM gestcons.animation_fonciere_parcelles x
- USING gestcons.parcelles_base p, cible c
- WHERE x.parcelle_id = p.id AND p.site_id = c.site_id;
-DELETE FROM gestcons.animation_contrat_agricole_parcelles x
+DELETE FROM gestcons.animation_parcelles x
  USING gestcons.parcelles_base p, cible c
  WHERE x.parcelle_id = p.id AND p.site_id = c.site_id;
 DELETE FROM gestcons.parcelles_protection x
@@ -175,19 +169,15 @@ SELECT l.nature || ' sans parcelle' AS info, l.id::text || ' — ' || COALESCE(n
     SELECT cf.nom FROM gestcons.contrats_fonciers cf WHERE l.nature = 'contrat foncier' AND cf.id = l.id
     UNION ALL SELECT ca.nom FROM gestcons.contrats_agricoles ca WHERE l.nature = 'contrat agricole' AND ca.id = l.id
     -- Une action n’a pas de titre : sa date et le début de sa description.
-    UNION ALL SELECT to_char(af.date, 'DD/MM/YYYY') || ' — ' || left(COALESCE(af.description, ''), 60)
-      FROM gestcons.animation_fonciere af WHERE l.nature = 'action foncière' AND af.id = l.id
-    UNION ALL SELECT to_char(ag.date, 'DD/MM/YYYY') || ' — ' || left(COALESCE(ag.description, ''), 60)
-      FROM gestcons.animation_contrat_agricole ag WHERE l.nature = 'action agricole' AND ag.id = l.id
+    UNION ALL SELECT to_char(a.date, 'DD/MM/YYYY') || ' — ' || left(COALESCE(a.description, ''), 60)
+      FROM gestcons.animations a WHERE l.nature = 'action' AND a.id = l.id
   ) n ON TRUE
  WHERE (l.nature = 'contrat foncier'
         AND NOT EXISTS (SELECT 1 FROM gestcons.contrats_foncier_parcelles x WHERE x.contrat_id = l.id))
     OR (l.nature = 'contrat agricole'
         AND NOT EXISTS (SELECT 1 FROM gestcons.contrats_agricoles_parcelles x WHERE x.contrat_agri_id = l.id))
-    OR (l.nature = 'action foncière'
-        AND NOT EXISTS (SELECT 1 FROM gestcons.animation_fonciere_parcelles x WHERE x.animation_id = l.id))
-    OR (l.nature = 'action agricole'
-        AND NOT EXISTS (SELECT 1 FROM gestcons.animation_contrat_agricole_parcelles x WHERE x.animation_id = l.id))
+    OR (l.nature = 'action'
+        AND NOT EXISTS (SELECT 1 FROM gestcons.animation_parcelles x WHERE x.animation_id = l.id))
  ORDER BY 1, 2;
 
 -- Remplacer par COMMIT une fois l’inventaire et les contrôles lus.

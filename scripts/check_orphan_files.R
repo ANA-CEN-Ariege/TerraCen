@@ -44,8 +44,7 @@ on.exit(dbDisconnect(con), add = TRUE)
 ref_queries <- c(
   "SELECT url AS u FROM gestcons.docs_contrat_foncier",
   "SELECT url AS u FROM gestcons.docs_contrat_agricole",
-  "SELECT url AS u FROM gestcons.docs_animation_fonciere",
-  "SELECT url AS u FROM gestcons.docs_animation_agricole",
+  "SELECT url AS u FROM gestcons.docs_animations",
   "SELECT url_doc_gestion AS u FROM gestcons.doc_gestion",
   "SELECT url_doc_evaluation AS u FROM gestcons.doc_evaluation_doc_gestion"
 )

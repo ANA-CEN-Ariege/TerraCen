@@ -3341,12 +3341,7 @@ sites_server <- function(
         "))
         
         tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.animation_fonciere_parcelles
-          WHERE parcelle_id IN ({ids_db})
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.animation_contrat_agricole_parcelles
+          DELETE FROM gestcons.animation_parcelles
           WHERE parcelle_id IN ({ids_db})
         "))
         
@@ -4805,12 +4800,7 @@ sites_server <- function(
         "))
         
         tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.animation_fonciere_parcelles
-          WHERE parcelle_id = {parcelle_db_id}
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.animation_contrat_agricole_parcelles
+          DELETE FROM gestcons.animation_parcelles
           WHERE parcelle_id = {parcelle_db_id}
         "))
         

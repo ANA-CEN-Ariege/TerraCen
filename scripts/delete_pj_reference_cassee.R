@@ -7,7 +7,7 @@
 #
 # Nettoyage adapté à la table :
 #   - Table de PJ dédiée (la ligne n'existe QUE pour le fichier) -> DELETE ligne
-#       docs_animation_fonciere / docs_animation_agricole
+#       docs_animations (toutes les actions, depuis la fusion des tables)
 #       docs_contrat_foncier   / docs_contrat_agricole
 #       doc_evaluation_doc_gestion
 #   - URL simple colonne d'un enregistrement métier -> UPDATE ... SET col = NULL
@@ -56,7 +56,7 @@ SCHEMA      <- "gestcons"
 
 ## Tables où la ligne entière représente la PJ -> on SUPPRIME la ligne.
 ## (Toute table hors de cette liste -> on met seulement la colonne URL à NULL.)
-DELETE_ROW_TABLES <- c("docs_animation_fonciere", "docs_animation_agricole",
+DELETE_ROW_TABLES <- c("docs_animations",
                        "docs_contrat_foncier",    "docs_contrat_agricole",
                        "doc_evaluation_doc_gestion")
 

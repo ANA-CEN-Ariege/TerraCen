@@ -1032,8 +1032,7 @@ monitoring_series <- function(con, start_d, end_d, site_id = NA_integer_) {
     has_sid <- !is.na(sid)
 
     # Clauses de filtre par site (EXISTS -> compte chaque entité une seule fois)
-    f_af  <- if (has_sid) glue::glue(" AND EXISTS (SELECT 1 FROM gestcons.animation_fonciere_parcelles afp JOIN gestcons.parcelles_base p ON p.id = afp.parcelle_id WHERE afp.animation_id = af.id AND p.site_id = {sid})") else ""
-    f_aca <- if (has_sid) glue::glue(" AND EXISTS (SELECT 1 FROM gestcons.animation_contrat_agricole_parcelles acap JOIN gestcons.parcelles_base p ON p.id = acap.parcelle_id WHERE acap.animation_id = aca.id AND p.site_id = {sid})") else ""
+    f_af  <- if (has_sid) glue::glue(" AND EXISTS (SELECT 1 FROM gestcons.animation_parcelles afp JOIN gestcons.parcelles_base p ON p.id = afp.parcelle_id WHERE afp.animation_id = af.id AND p.site_id = {sid})") else ""
     f_cf  <- if (has_sid) glue::glue(" AND EXISTS (SELECT 1 FROM gestcons.contrats_foncier_parcelles cfp JOIN gestcons.parcelles p ON p.id = cfp.parcelle_id WHERE cfp.contrat_id = cf.id AND p.site_id = {sid})") else ""
     f_ca  <- if (has_sid) glue::glue(" AND EXISTS (SELECT 1 FROM gestcons.contrats_agricoles_parcelles cap JOIN gestcons.parcelles p ON p.id = cap.parcelle_id WHERE cap.contrat_agri_id = ca.id AND p.site_id = {sid})") else ""
     f_dg  <- if (has_sid) glue::glue(" AND site_id = {sid}") else ""
@@ -1041,11 +1040,8 @@ monitoring_series <- function(con, start_d, end_d, site_id = NA_integer_) {
 
     sql_actions <- glue::glue("
       SELECT date_trunc('month', d::timestamp)::date AS mois, count(*)::int AS n FROM (
-        SELECT af.date_creation AS d FROM gestcons.animation_fonciere af
+        SELECT af.date_creation AS d FROM gestcons.animations af
          WHERE af.date_creation >= {start_q} AND af.date_creation < {end_q}{f_af}
-        UNION ALL
-        SELECT aca.date_creation AS d FROM gestcons.animation_contrat_agricole aca
-         WHERE aca.date_creation >= {start_q} AND aca.date_creation < {end_q}{f_aca}
       ) t GROUP BY 1 ORDER BY 1")
 
     sql_contrats <- glue::glue("
@@ -1310,10 +1306,8 @@ inventaire_suppression_site <- function(db, sid, type_site_id) {
     type_site_id = as.integer(type_site_id),
     libelle   = site$libelle[1],
     comptes   = site[1, ],
-    actions_f = q(seulement_ici("gestcons.animation_fonciere",
-                                "gestcons.animation_fonciere_parcelles", "animation_id"))$id,
-    actions_a = q(seulement_ici("gestcons.animation_contrat_agricole",
-                                "gestcons.animation_contrat_agricole_parcelles", "animation_id"))$id,
+    actions_f = q(seulement_ici("gestcons.animations",
+                                "gestcons.animation_parcelles", "animation_id"))$id,
     prefig    = prefig,
     contrats  = contrats,
     docs      = q(glue::glue("
@@ -1345,7 +1339,7 @@ supprimer_site_complet <- function(conn, sid, type_site_id, docs_root, exiger_vi
 
   # 1. Les liens de ses parcelles
   for (t in c("contrats_foncier_parcelles", "contrats_agricoles_parcelles",
-              "animation_fonciere_parcelles", "animation_contrat_agricole_parcelles",
+              "animation_parcelles",
               "parcelles_protection", "parcelles_sources_geom")) {
     tx_execute(conn, glue::glue("DELETE FROM gestcons.{t} WHERE parcelle_id IN {parcelles}"))
   }
@@ -1354,15 +1348,11 @@ supprimer_site_complet <- function(conn, sid, type_site_id, docs_root, exiger_vi
   fichiers <- character(0)
   n_actions <- 0L
   for (a in list(
-    list(table = "gestcons.animation_fonciere", ids = inv$actions_f,
-         docs  = "gestcons.docs_animation_fonciere",
-         liens = c("gestcons.animation_fonciere_parcelles",
-                   "gestcons.animation_fonciere_utilisateur",
-                   "gestcons.animation_fonciere_acteurs")),
-    list(table = "gestcons.animation_contrat_agricole", ids = inv$actions_a,
-         docs  = "gestcons.docs_animation_agricole",
-         liens = c("gestcons.animation_contrat_agricole_parcelles",
-                   "gestcons.animation_contrat_agricole_acteurs")))) {
+    list(table = "gestcons.animations", ids = inv$actions_f,
+         docs  = "gestcons.docs_animations",
+         liens = c("gestcons.animation_parcelles",
+                   "gestcons.animation_utilisateurs",
+                   "gestcons.animation_acteurs")))) {
     if (!length(a$ids)) next
     ids <- DBI::dbGetQuery(conn, log_query(glue::glue("
       SELECT t.id FROM {a$table} t
@@ -1424,7 +1414,7 @@ modale_suppression_site <- function(ns, inv, id_confirmer, id_nom) {
   mot     <- .mot_type_site(inv$type_site_id)
   secteur <- identical(mot, "secteur")
   k <- inv$comptes
-  n_actions <- length(inv$actions_f) + length(inv$actions_a)
+  n_actions <- length(inv$actions_f)
   shiny::modalDialog(
     title = paste("Supprimer le", mot),
     easyClose = FALSE,
@@ -3504,9 +3494,10 @@ dico_type_action_animation <- dbGetQuery(
    WHERE actif = TRUE 
    ORDER BY libelle"
 )
-# Domaines d'une action de animation_fonciere (1 = Foncier, défaut de la
-# colonne domaine_id). Agricole n'y figure pas : ses actions ont leur table.
-dico_domaine_action <- load_dico(con, "gestcons.dico_domaine_action", "id", "libelle", "id")
+# Domaines d'une action (animations.domaine_animation_id ; 1 = Foncière, la
+# valeur par défaut), dans l'ordre des id : Foncière, Agricole, Partenariat,
+# Veille-surveillance site, Travaux de restauration.
+dico_domaine_animation <- load_dico(con, "gestcons.dico_domaine_animation", "id", "libelle", "id")
 dico_type_pratique_agricole <- load_dico(con, "gestcons.dico_type_pratique_agricole", "id", "libelle", "libelle")
 dico_type_cheptel           <- load_dico(con, "gestcons.dico_type_cheptel",           "id", "libelle", "libelle")
 dico_type_culture           <- load_dico(con, "gestcons.dico_type_culture",           "id", "libelle", "libelle")

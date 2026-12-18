@@ -198,8 +198,7 @@ Confirmation obligatoire, annonçant le nombre de liaisons concernées. En **une
 transaction** :
 
 `contrats_foncier_parcelles`, `contrats_agricoles_parcelles`,
-`animation_fonciere_parcelles`, `animation_contrat_agricole_parcelles`,
-`parcelles_protection`, `parcelles_sources_geom`, puis `parcelles` — et
+`animation_parcelles`, `parcelles_protection`, `parcelles_sources_geom`, puis `parcelles` — et
 `perimetre_parcellaire_manuel` si la parcelle était un polygone dessiné.
 
 Puis : cache des coordonnées invalidé, déclencheur global incrémenté.
@@ -244,36 +243,40 @@ puis le contrat.
 
 ---
 
-## Action — foncier, agricole, partenariat, veille-surveillance, travaux de restauration
+## Action — foncière, agricole, partenariat, veille-surveillance site, travaux de restauration
 
-Le domaine Agricole a sa propre table, `animation_contrat_agricole`. Les quatre
-autres (Foncier, Partenariat, Veille-surveillance site, Travaux de
-restauration) partagent `animation_fonciere`, où `domaine_id` les distingue
-(`dico_domaine_action`, Foncier par défaut).
+Toutes les actions sont dans `animations`, quel que soit leur domaine
+(`domaine_animation_id`, dictionnaire `dico_domaine_animation`, Foncière par
+défaut), avec leurs liaisons `animation_parcelles`, `animation_utilisateurs`,
+`animation_acteurs` et leurs documents `docs_animations`. Ces tables ont réuni
+les familles `animation_fonciere*` et `animation_contrat_agricole*`
+(`scripts/migration_fusion_animations.sql`), numéros d'action et de document
+gardés. Les documents des actions agricoles d'avant la fusion sont restés dans
+leurs dossiers `animation_A_<n°>` : leur url le dit. Les nouveaux vont dans
+`animation_F_<n°>`, quel que soit le domaine.
 
 ### Créer une action (`af_create`)
 
-En **une transaction** : `animation_fonciere` avec son `domaine_id`, ou
-`animation_contrat_agricole`, puis les liaisons de parcelles, d'acteurs et
-d'utilisateurs. La pièce jointe éventuelle est enregistrée dans la foulée, une
-fois l'action dotée d'un id.
+En **une transaction** : `animations` avec son `domaine_animation_id`, puis
+les liaisons de parcelles, d'acteurs et d'utilisateurs. La pièce jointe éventuelle
+est enregistrée dans la foulée, une fois l'action dotée d'un id.
 
-### Modifier une action (`af_save`, `ag_edit_save`)
+### Modifier une action (`af_save`)
 
-En **une transaction** : la fiche, puis réécriture complète des liaisons
-d'utilisateurs et d'acteurs — suppression puis insertion. Le domaine change
-parmi les quatre de `animation_fonciere` ; une action ne passe pas d'une table
-à l'autre, donc jamais vers ou depuis Agricole.
+En **une transaction** : la fiche, domaine compris, puis réécriture complète
+des liaisons d'utilisateurs et d'acteurs — suppression puis insertion.
 
-### Supprimer une action (`af_delete_confirm`, `ag_delete_confirm`)
+### Supprimer une action (`af_delete_confirm`)
 
-Confirmation obligatoire, annonçant le nombre de documents joints.
+Confirmation obligatoire, annonçant le domaine et le nombre de documents
+joints.
 
-1. **Les fichiers joints sont supprimés du disque**, un par un, et leurs lignes avec.
-2. Puis les liaisons de parcelles, d'acteurs et d'utilisateurs, et l'action.
+1. En **une transaction** : les lignes des documents, les liaisons de
+   parcelles, d'utilisateurs et d'acteurs, puis l'action.
+2. Une fois la transaction validée, **les fichiers joints sont effacés du
+   disque**, un par un, jamais le dossier.
 
-> Les fichiers sont effacés **avant** les suppressions en base, et les trois
-> `DELETE` ne sont pas atomiques entre eux.
+> Un échec annule toute la transaction, et aucun fichier n'est touché.
 
 ---
 
@@ -314,7 +317,7 @@ Confirmation obligatoire, qui distingue deux comportements :
 | Liaison | Effet |
 |---|---|
 | `contrats_acteurs_fonciers`, `contrats_agriculteurs` | `NO ACTION` — **la base refuse la suppression** |
-| `animation_fonciere_acteurs`, `animation_contrat_agricole_acteurs` | `CASCADE` — les liaisons **partent silencieusement** |
+| `animation_acteurs` | `CASCADE` — les liaisons **partent silencieusement** |
 
 Le refus est signalé explicitement.
 
@@ -343,7 +346,7 @@ En **une transaction** : `responsable_sites`, `conservateur_benevole`, puis
 > utilisateurs y figurent), `connexion_log` (7 utilisateurs, et toute
 > connexion y laisse une trace définitive) et une douzaine de tables du schéma
 > `si`, qui appartient à **une autre application**. Seule
-> `animation_fonciere_utilisateur` est en `CASCADE`.
+> `animation_utilisateurs` est en `CASCADE`.
 >
 > En pratique, **désactiver** un utilisateur est le geste prévu : la
 > modification clôt ses rôles et conserve son historique.
