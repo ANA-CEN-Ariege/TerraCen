@@ -2805,20 +2805,14 @@ animations_server <- function(
               plugins = list("remove_button")
             )
           ),
-          # Masqué quand le domaine est Agricole : une action agricole n'a pas
-          # de table d'utilisateurs (.af_tables("A")$usr est NULL), la
-          # sélection n'y serait pas enregistrée.
-          conditionalPanel(
-            condition = sprintf("input['%s'] != 'A'", ns("af_form_domaine")),
-            selectizeInput(
-              ns("af_form_utilisateurs"),
-              "Utilisateurs (CEN) impliqués",
-              choices = utilisateurs_choices,
-              multiple = TRUE,
-              options = list(
-                placeholder = "Sélectionnez un ou plusieurs utilisateurs…",
-                plugins = list("remove_button")
-              )
+          selectizeInput(
+            ns("af_form_utilisateurs"),
+            "Utilisateurs (CEN) impliqués",
+            choices = utilisateurs_choices,
+            multiple = TRUE,
+            options = list(
+              placeholder = "Sélectionnez un ou plusieurs utilisateurs…",
+              plugins = list("remove_button")
             )
           ),
           tags$textarea(
