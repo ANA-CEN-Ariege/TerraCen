@@ -75,6 +75,9 @@
 --
 -- Pas rejouable : un second passage s'arrête sur « déjà passée », sans rien
 -- toucher. Tout se fait en une transaction : une erreur n'a aucun effet.
+-- Elle s'arrête aussi, avant tout verrou, si la fonction d'audit, les deux
+-- vues d'Analyses ou les colonnes des tables agricoles ne sont plus celles du
+-- 2026-12-19, pour lesquelles elle a été écrite et essayée.
 --
 -- VERROUS. La transaction tient en ACCESS EXCLUSIVE, jusqu'à son COMMIT
 -- (2,8 s à l'essai du 2026-12-18, lancée depuis le Mac) : les neuf tables
@@ -84,7 +87,13 @@
 -- attend le temps de la transaction : carte, sites, contrats, actions,
 -- Analyses. Elle prend tous ces verrous d'emblée, parcelles_base en premier,
 -- et abandonne au bout de 5 s si une autre session en tient un : rien n'est
--- alors fait, il suffit de relancer.
+-- alors fait, il suffit de relancer. Si la connexion tombe en cours de route,
+-- le serveur abandonne la transaction après 15 s d'inactivité, sans rien
+-- faire, au lieu de garder ses verrous jusqu'à deux heures. La sortie ne
+-- passe pas par le pager de psql, qui attendrait une touche, verrous tenus.
+--
+-- RETOUR ARRIÈRE : scripts/migration_fusion_animations_retour.sql, marche à
+-- suivre dans son en-tête (essayé sur la base réelle le 2026-12-19).
 --
 -- À passer depuis le Mac, dans /Users/claude/Developpements/TerraCen, à une
 -- heure creuse :
@@ -101,11 +110,17 @@
 --     -v ON_ERROR_STOP=1 -f scripts/migration_fusion_animations.sql
 -- =============================================================================
 
+-- Rien ne doit attendre une touche pendant que la transaction tient ses verrous.
+\pset pager off
+
 BEGIN;
 
 -- Si une session tient l'une des tables, échouer vite plutôt que de bloquer
 -- l'application derrière soi.
 SET LOCAL lock_timeout = '5s';
+-- Si la connexion tombe, ne pas garder les verrous : entre deux instructions,
+-- le serveur n'attend normalement qu'un aller-retour réseau.
+SET LOCAL idle_in_transaction_session_timeout = '15s';
 
 -- ---------------------------------------------------------------------------
 -- 0. Préalables
@@ -113,6 +128,7 @@ SET LOCAL lock_timeout = '5s';
 DO $$
 DECLARE
   t text;
+  chemin text := current_setting('search_path');
 BEGIN
   IF to_regclass('gestcons.animations') IS NOT NULL THEN
     RAISE EXCEPTION 'migration déjà passée : gestcons.animations existe';
@@ -134,6 +150,71 @@ BEGIN
       RAISE EXCEPTION 'gestcons.% n''est pas une table : état inattendu', t;
     END IF;
   END LOOP;
+  -- Les sections 7 et 8 réécrivent la fonction d'audit et les deux vues
+  -- d'Analyses à partir de leur version du 2026-12-19 (empreintes ci-dessous) :
+  -- un changement fait depuis serait écrasé sans bruit.
+  IF md5(pg_get_functiondef('gestcons.tg_audit_log()'::regprocedure))
+     <> 'a5ac60279998e2f71d0f1de5c31760cf' THEN
+    RAISE EXCEPTION 'gestcons.tg_audit_log() a changé depuis le 2026-12-19 : reporter le changement en section 7 (et dans le retour) avant de passer la migration';
+  END IF;
+  -- Empreintes calculées avec le chemin de recherche par défaut : un nom de la
+  -- définition n'est préfixé de son schéma que s'il n'est pas dans le chemin.
+  PERFORM set_config('search_path', '"$user", public', true);
+  IF md5(pg_get_viewdef('gestcons.v_analyses_animations'::regclass))
+       <> '488db7e70c5540d70e1bc3e5f81d7c9d'
+     OR md5(pg_get_viewdef('gestcons.v_analyses_animations_parcelles'::regclass))
+       <> '54e072e48c0d5609c30598ca049fe227' THEN
+    RAISE EXCEPTION 'les vues d''Analyses des actions ont changé depuis le 2026-12-19 : reporter le changement en section 8 (et dans le retour) avant de passer la migration';
+  END IF;
+  PERFORM set_config('search_path', chemin, true);
+END $$;
+
+-- Les lignes agricoles sont recopiées colonne par colonne (section 4) : une
+-- colonne ajoutée depuis le 2026-12-19 y serait perdue sans bruit.
+DO $$
+DECLARE
+  ecarts text;
+BEGIN
+  WITH attendu (tbl, col, typ) AS (VALUES
+    ('animation_contrat_agricole', 'id', 'integer'),
+    ('animation_contrat_agricole', 'type_action_id', 'integer'),
+    ('animation_contrat_agricole', 'interlocuteur', 'character varying(255)'),
+    ('animation_contrat_agricole', 'date', 'timestamp without time zone'),
+    ('animation_contrat_agricole', 'description', 'text'),
+    ('animation_contrat_agricole', 'cree_par', 'character varying(50)'),
+    ('animation_contrat_agricole', 'date_creation', 'timestamp without time zone'),
+    ('animation_contrat_agricole', 'modifie_par', 'character varying(50)'),
+    ('animation_contrat_agricole', 'date_modification', 'timestamp without time zone'),
+    ('animation_contrat_agricole_acteurs', 'acteur_id', 'integer'),
+    ('animation_contrat_agricole_acteurs', 'animation_id', 'integer'),
+    ('animation_contrat_agricole_parcelles', 'animation_id', 'integer'),
+    ('animation_contrat_agricole_parcelles', 'parcelle_id', 'integer'),
+    ('docs_animation_agricole', 'id', 'integer'),
+    ('docs_animation_agricole', 'animation_id', 'integer'),
+    ('docs_animation_agricole', 'nom_fichier', 'character varying(255)'),
+    ('docs_animation_agricole', 'url', 'character varying(255)'),
+    ('docs_animation_agricole', 'type_document', 'character varying(100)'),
+    ('docs_animation_agricole', 'date_creation', 'date'),
+    ('docs_animation_agricole', 'remarque', 'text')
+  ), present AS (
+    SELECT c.relname::text AS tbl, a.attname::text AS col,
+           format_type(a.atttypid, a.atttypmod) AS typ
+      FROM pg_attribute a
+      JOIN pg_class c ON c.oid = a.attrelid
+     WHERE c.relnamespace = 'gestcons'::regnamespace
+       AND c.relname IN ('animation_contrat_agricole', 'animation_contrat_agricole_acteurs',
+                         'animation_contrat_agricole_parcelles', 'docs_animation_agricole')
+       AND a.attnum > 0 AND NOT a.attisdropped
+  )
+  SELECT string_agg(ecart, ', ' ORDER BY ecart) INTO ecarts FROM (
+    SELECT format('%s.%s %s en plus', tbl, col, typ) AS ecart
+      FROM (SELECT * FROM present EXCEPT SELECT * FROM attendu) x
+    UNION ALL
+    SELECT format('%s.%s %s manquante', tbl, col, typ)
+      FROM (SELECT * FROM attendu EXCEPT SELECT * FROM present) y) z;
+  IF ecarts IS NOT NULL THEN
+    RAISE EXCEPTION 'les tables agricoles ont changé depuis le 2026-12-19 (%) : adapter la migration (et le retour) avant de la passer', ecarts;
+  END IF;
 END $$;
 
 -- Personne n'écrit dans les tables d'actions pendant la fusion. Elles sont
@@ -206,8 +287,18 @@ INSERT INTO gestcons.dico_domaine_animation (id, libelle) VALUES
   (4, 'Veille-surveillance site'),
   (5, 'Travaux de restauration');
 
-COMMENT ON TABLE gestcons.dico_domaine_animation IS
-  'Dictionnaire des domaines d''une action (animations.domaine_animation_id) : Foncière, Agricole, Partenariat, Veille-surveillance site, Travaux de restauration. L''application les propose dans l''ordre des id.';
+-- Le commentaire note aussi où en étaient les deux séquences agricoles, qui
+-- disparaissent en section 5 : un retour arrière
+-- (scripts/migration_fusion_animations_retour.sql) les fait repartir de là,
+-- et ne redonne ainsi aucun numéro agricole déjà attribué.
+DO $$
+BEGIN
+  EXECUTE format('COMMENT ON TABLE gestcons.dico_domaine_animation IS %L',
+    'Dictionnaire des domaines d''une action (animations.domaine_animation_id) : Foncière, Agricole, Partenariat, Veille-surveillance site, Travaux de restauration. L''application les propose dans l''ordre des id. '
+    || format('Séquences agricoles à la fusion : actions %s, documents %s.',
+              (SELECT last_value FROM gestcons.animation_contrat_agricole_id_seq),
+              (SELECT last_value FROM gestcons.docs_animation_agricole_id_seq)));
+END $$;
 
 ALTER TABLE gestcons.dico_domaine_animation OWNER TO adminsig;
 -- Lu par l'application, et par shiny_lecteur comme les autres dictionnaires

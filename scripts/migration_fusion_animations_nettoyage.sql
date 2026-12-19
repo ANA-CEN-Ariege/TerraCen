@@ -16,6 +16,10 @@
 -- à lire l'une d'elles entre-temps, la suppression échoue et rien n'est fait ;
 -- le message nomme l'objet.
 --
+-- Le retour arrière reste possible après ce script : sa préparation
+-- (scripts/migration_fusion_animations_retour_preparation.sql) recrée ces
+-- vues, à l'identique.
+--
 -- À passer depuis le Mac, dans /Users/claude/Developpements/TerraCen :
 --   set -a; eval "$(grep -E '^DB_(HOST|PORT|NAME|USER|PASSWORD)=' ~/.Renviron)"; set +a
 --   PGPASSWORD="$DB_PASSWORD" psql -h "$DB_HOST" -p "${DB_PORT:-5432}" -U "$DB_USER" -d "$DB_NAME" \
