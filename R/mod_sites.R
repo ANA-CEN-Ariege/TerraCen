@@ -4593,7 +4593,11 @@ sites_server <- function(
       if (length(sel) == 0) return()
       # Une transaction : les liens d'action et les actions restées sans
       # parcelle (retirer_actions_parcelles, même règle que la suppression d'un
-      # site), la source géométrique — clé en NO ACTION —, puis les parcelles.
+      # site), la source géométrique et les lignes de zonage — clés en NO
+      # ACTION —, puis les parcelles. Les lignes de zonage
+      # (parcelles_protection, croisement calculé hors de l'application) d'une
+      # parcelle basculée du site la suivent en continuité ; tant qu'elles
+      # restaient, la base refusait son retrait.
       # Hors transaction, un refus de la base était avalé et annoncé en vert
       # « 0 parcelle(s) retirée(s) ».
       bilan <- tryCatch(pool::poolWithTransaction(con, function(conn) {
@@ -4603,6 +4607,7 @@ sites_server <- function(
         if (length(pids)) {
           ids <- .liste_ids_sql(pids)
           tx_execute(conn, glue("DELETE FROM gestcons.parcelles_sources_geom WHERE parcelle_id IN ({ids})"))
+          tx_execute(conn, glue("DELETE FROM gestcons.parcelles_protection WHERE parcelle_id IN ({ids})"))
           n <- tx_execute(conn, glue("DELETE FROM gestcons.parcelles_base WHERE id IN ({ids})"))
         }
         c(list(n = as.integer(n)), act)

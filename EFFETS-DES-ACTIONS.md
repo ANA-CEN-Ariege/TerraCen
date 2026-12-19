@@ -25,6 +25,15 @@ Quatre mécanismes reviennent partout et ne sont pas répétés dans chaque fich
 toute erreur SQL remonte. Les chemins qui restent hors transaction sont
 signalés dans les fiches.
 
+**Lignes de zonage** — `parcelles_protection` croise les parcelles avec les
+zonages environnementaux de `dico_protection` (ZNIEFF, Natura 2000, APPB,
+réserves) et donne la surface concernée. Ces lignes sont calculées hors de
+l'application : TerraCEN n'en crée pas et ne les lit pas. Il efface celles
+d'une parcelle qu'il supprime, car leur clé, en `NO ACTION`, empêcherait
+sinon la suppression. L'export FCEN ne les lit pas non plus : il prend la vue
+matérialisée `vm_parcelles_protection` pour les parcelles cadastrales, et
+croise `dico_protection` à la volée pour les périmètres dessinés.
+
 ---
 
 ## Site
@@ -125,7 +134,7 @@ transaction** :
 
 1. `animation_parcelles` — les liens d'action de ces parcelles.
 2. Les **actions qui n'ont plus aucune parcelle**, parmi celles qui en perdaient une ici : leurs documents, leurs liens d'acteurs et d'utilisateurs, puis l'action (`retirer_actions_parcelles()`, helpers.R). Une action qui n'avait déjà plus de parcelle n'est pas touchée. Ce qu'a annoncé la confirmation est un plafond : si, entre-temps, une autre session a lié une action de plus à ces parcelles, privé de ses autres parcelles une action annoncée comme gardée, ou joint un document à une action annoncée comme supprimée, tout est annulé.
-3. `parcelles_sources_geom` — la liaison est en `NO ACTION`, elle doit partir avant la parcelle.
+3. `parcelles_sources_geom` et `parcelles_protection` (les lignes de zonage) — liaisons en `NO ACTION`, qui doivent partir avant la parcelle.
 4. `perimetre_parcellaire_manuel` — le polygone des parcelles dessinées, avant la parcelle qui le désigne.
 5. `parcelles_base`.
 
@@ -195,7 +204,7 @@ perdent un lien et nomme celles qui seront supprimées. En **une
 transaction** :
 
 1. `animation_parcelles`, puis les actions restées sans aucune parcelle, avec leurs documents — même règle, et même plafond fixé par la confirmation, que pour un secteur : voir **Retirer des parcelles** plus haut.
-2. `parcelles_sources_geom`, puis `parcelles_base`.
+2. `parcelles_sources_geom` et `parcelles_protection` (les lignes de zonage), puis `parcelles_base`.
 
 Les parcelles ne deviennent **pas** des parcelles du site. Puis, la
 transaction validée : fichiers des actions supprimées effacés du disque,
@@ -203,7 +212,9 @@ déclencheur global incrémenté.
 
 > Un refus de la base annule tout et s'affiche en erreur. Jusqu'à la v3.13, ce
 > retrait passait hors transaction : un refus — une parcelle visée par une
-> action — était annoncé comme un succès, « 0 parcelle(s) retirée(s) ».
+> action — était annoncé comme un succès, « 0 parcelle(s) retirée(s) ». Il
+> laissait aussi les lignes de zonage : une parcelle basculée du site avec les
+> siennes ne pouvait plus être retirée de la continuité.
 
 ### Basculer une parcelle de la continuité vers le site (`bascule_confirm`)
 
@@ -216,6 +227,9 @@ Les acteurs ne sont pas recréés : ils l'ont déjà été à l'ajout en continu
 
 1. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — **les liaisons de contrat sont supprimées**.
 2. `parcelles_base` — `perimetre` passe à `TRUE`.
+
+Les liens d'action, la source géométrique et les lignes de zonage suivent la
+parcelle en continuité ; ils partent à son retrait de la continuité.
 
 ### Modifier une parcelle (`update_parcelle`)
 

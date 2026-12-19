@@ -1277,8 +1277,9 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
 
     #' Retrait de parcelles du secteur, en une transaction, tout ou rien :
     #' liens d'action et actions restées sans parcelle (retirer_actions_parcelles,
-    #' même règle que la suppression d'un secteur), source géométrique — clé en
-    #' NO ACTION —, périmètre manuel, puis les parcelles. `annonce` : les
+    #' même règle que la suppression d'un secteur), source géométrique et lignes
+    #' de zonage (parcelles_protection) — clés en NO ACTION —, périmètre manuel,
+    #' puis les parcelles. `annonce` : les
     #' actions que la confirmation a annoncées, un plafond. NULL si la
     #' transaction échoue — refus de la base ou plafond dépassé —, rien
     #' n'étant alors retiré ; sinon le bilan, une fois effacés les fichiers des
@@ -1287,12 +1288,14 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
       in_vals <- .ids_sql(ids)
       bilan <- tryCatch(pool::poolWithTransaction(con, function(conn) {
         act <- retirer_actions_parcelles(conn, .pids_secteur(conn, sid, ids), docs_root, annonce)
-        safe_db_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles_sources_geom
-           WHERE parcelle_id IN (
-             SELECT p.id FROM gestcons.parcelles_base p
-              WHERE p.site_id = {sid} AND p.perimetre AND p.id IN ({in_vals}))
-        "))
+        for (t in c("parcelles_sources_geom", "parcelles_protection")) {
+          safe_db_execute(conn, glue::glue("
+            DELETE FROM gestcons.{t}
+             WHERE parcelle_id IN (
+               SELECT p.id FROM gestcons.parcelles_base p
+                WHERE p.site_id = {sid} AND p.perimetre AND p.id IN ({in_vals}))
+          "))
+        }
         # Les périmètres manuels avant les parcelles, qui seules disent
         # lesquels viser (`parcellaire_id` est polymorphe, sans clé
         # étrangère). Redondant avec trg_del_perimetre_manuel (BEFORE DELETE
