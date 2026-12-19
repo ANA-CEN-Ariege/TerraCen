@@ -16,7 +16,7 @@ Quatre mécanismes reviennent partout et ne sont pas répétés dans chaque fich
 
 | Mécanisme | Ce qu'il fait |
 |---|---|
-| `contrats_update_trigger` | Déclencheur **global**. Toute écriture de parcelle ou de contrat l'incrémente, et cinq modules rechargent alors leurs données — y compris les onglets masqués. |
+| `contrats_update_trigger` | Déclencheur **global**. Toute écriture de parcelle de site ou de contrat l'incrémente, et cinq modules rechargent alors leurs données — y compris les onglets masqués. Dans la Stratégie foncière, seuls la promotion, la suppression d'un secteur et un retrait qui détache des actions le font. |
 | `acteurs_existants_rv` | Liste partagée des acteurs. Rafraîchie après création d'acteurs propriétaires ; les tableaux Acteurs et les sélecteurs de Contrats suivent. |
 | `invalidate_sites_coords_cache()` | Vide le cache des coordonnées de sites, utilisé par les marqueurs de la carte générale. |
 | `log_action()` | Trace applicative (horodatage, utilisateur, IP) dans le journal Shiny. Distincte du trigger `trg_audit` en base, qui n'existe **pas** sur les tables de liaison de contrats. |
@@ -115,8 +115,22 @@ renseignés.
 
 ### Retirer des parcelles (`parc_retirer`, `retrait_lot_confirm`)
 
-`parcelles_sources_geom` puis `parcelles_base`, dans cet ordre — la liaison est
-en `NO ACTION`, elle doit partir avant la parcelle.
+Pour les actions, même règle qu'à la suppression d'un secteur. La
+confirmation dit combien d'actions perdent un lien et nomme celles qui seront
+supprimées. Elle vient toujours depuis le pied de carte
+(`retirer_selection_secteur`), même pour une seule parcelle ; depuis la fiche
+d'une parcelle (`parc_retirer`), seulement si une action la vise
+(`parc_retirer_confirm`), et « Annuler » y rouvre la fiche. En **une
+transaction** :
+
+1. `animation_parcelles` — les liens d'action de ces parcelles.
+2. Les **actions qui n'ont plus aucune parcelle**, parmi celles qui en perdaient une ici : leurs documents, leurs liens d'acteurs et d'utilisateurs, puis l'action (`retirer_actions_parcelles()`, helpers.R). Une action qui n'avait déjà plus de parcelle n'est pas touchée. Ce qu'a annoncé la confirmation est un plafond : si, entre-temps, une autre session a lié une action de plus à ces parcelles, privé de ses autres parcelles une action annoncée comme gardée, ou joint un document à une action annoncée comme supprimée, tout est annulé.
+3. `parcelles_sources_geom` — la liaison est en `NO ACTION`, elle doit partir avant la parcelle.
+4. `perimetre_parcellaire_manuel` — le polygone des parcelles dessinées, avant la parcelle qui le désigne.
+5. `parcelles_base`.
+
+Puis, la transaction validée : fichiers des actions supprimées effacés du
+disque, et déclencheur global incrémenté si des liens d'action sont partis.
 
 ### Promouvoir un secteur en site (`promo_confirm`)
 
@@ -173,6 +187,23 @@ Puis : cache des coordonnées invalidé, déclencheur global incrémenté.
 3. **Création des acteurs propriétaires**, comme ci-dessus.
 
 Aucun contrat n'est rattaché : une parcelle de continuité n'en porte pas.
+
+### Retirer des parcelles de la continuité (`perimetre_retirer_confirm`)
+
+Confirmation obligatoire, qui fige la sélection : elle dit combien d'actions
+perdent un lien et nomme celles qui seront supprimées. En **une
+transaction** :
+
+1. `animation_parcelles`, puis les actions restées sans aucune parcelle, avec leurs documents — même règle, et même plafond fixé par la confirmation, que pour un secteur : voir **Retirer des parcelles** plus haut.
+2. `parcelles_sources_geom`, puis `parcelles_base`.
+
+Les parcelles ne deviennent **pas** des parcelles du site. Puis, la
+transaction validée : fichiers des actions supprimées effacés du disque,
+déclencheur global incrémenté.
+
+> Un refus de la base annule tout et s'affiche en erreur. Jusqu'à la v3.13, ce
+> retrait passait hors transaction : un refus — une parcelle visée par une
+> action — était annoncé comme un succès, « 0 parcelle(s) retirée(s) ».
 
 ### Basculer une parcelle de la continuité vers le site (`bascule_confirm`)
 
@@ -277,6 +308,14 @@ joints.
    disque**, un par un, jamais le dossier.
 
 > Un échec annule toute la transaction, et aucun fichier n'est touché.
+
+Une action est aussi supprimée hors de cet onglet, avec ses documents, quand
+elle perd sa dernière parcelle : à la suppression d'un site ou d'un secteur
+(`supprimer_site_complet()`), et au retrait de parcelles d'un secteur ou de la
+continuité d'un site (`retirer_actions_parcelles()`, qui y ajoute le plafond
+fixé par la confirmation). Les deux passent par
+`supprimer_actions_sans_parcelle()`, helpers.R. « 🗑 Retirer du site » ne le
+fait pas : l'action reste, sans parcelle.
 
 ---
 

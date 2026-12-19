@@ -1321,6 +1321,186 @@ inventaire_suppression_site <- function(db, sid, type_site_id) {
   )
 }
 
+# --- Actions des parcelles qui partent ---------------------------------------
+# Supprimer un site ou un secteur, ou en retirer des parcelles (continuité d'un
+# site, parcelles d'un secteur), suit une même règle pour les actions : les
+# liens d'action des parcelles partent avec elles, et une action qui n'a plus
+# AUCUNE parcelle est supprimée, avec ses documents. Seules comptent les
+# actions qui perdent une parcelle à cette occasion : une action qui n'en
+# avait déjà plus n'est jamais touchée. « 🗑 Retirer du site »
+# (confirm_delete_bbox_site, mod_sites.R) ne suit pas cette règle : ses
+# actions restent, même sans parcelle.
+
+# Parmi les actions `ids`, supprime celles qui n'ont plus aucune parcelle, avec
+# leurs documents et leurs liens d'utilisateurs et d'acteurs, dans la
+# transaction de l'appelant. Les fichiers des documents sont seulement
+# RENVOYÉS, pour être effacés une fois la transaction validée, comme à la
+# suppression d'une action (mod_actions.R).
+supprimer_actions_sans_parcelle <- function(conn, ids, docs_root) {
+  res <- list(n_actions = 0L, ids = integer(0), n_docs = 0L, docs_ids = integer(0),
+              fichiers = character(0))
+  if (!length(ids)) return(res)
+  ids <- DBI::dbGetQuery(conn, log_query(glue::glue("
+    SELECT t.id FROM gestcons.animations t
+     WHERE t.id IN ({.liste_ids_sql(ids)})
+       AND NOT EXISTS (SELECT 1 FROM gestcons.animation_parcelles x WHERE x.animation_id = t.id)
+  ")))$id
+  if (!length(ids)) return(res)
+  res$ids <- as.integer(ids)
+  ids <- .liste_ids_sql(ids)
+  docs <- DBI::dbGetQuery(conn, glue::glue(
+    "SELECT id, url, nom_fichier FROM gestcons.docs_animations WHERE animation_id IN ({ids})"))
+  res$n_docs <- nrow(docs)
+  res$docs_ids <- as.integer(docs$id)
+  if (nrow(docs) > 0) {
+    fichiers <- unname(mapply(function(u, f) docs_chemin(docs_root, u, f),
+                              docs$url, docs$nom_fichier))
+    res$fichiers <- fichiers[!is.na(fichiers)]
+  }
+  tx_execute(conn, glue::glue("DELETE FROM gestcons.docs_animations WHERE animation_id IN ({ids})"))
+  for (t in c("gestcons.animation_parcelles", "gestcons.animation_utilisateurs",
+              "gestcons.animation_acteurs")) {
+    tx_execute(conn, glue::glue("DELETE FROM {t} WHERE animation_id IN ({ids})"))
+  }
+  res$n_actions <- as.integer(tx_execute(conn, glue::glue(
+    "DELETE FROM gestcons.animations WHERE id IN ({ids})")))
+  res
+}
+
+# Pour la confirmation d'un retrait : les actions liées aux parcelles `pids`
+# (parcelles_base.id), et pour chacune si elle n'aura plus aucune parcelle,
+# donc sera supprimée. `db` : le pool ; le retrait refait le compte dans sa
+# transaction.
+inventaire_actions_parcelles <- function(db, pids) {
+  pids <- suppressWarnings(as.integer(pids))
+  pids <- unique(pids[!is.na(pids)])
+  if (!length(pids)) {
+    return(data.frame(id = integer(0), date = as.Date(character(0)),
+                      type_action = character(0), domaine = character(0),
+                      documents = integer(0), docs_ids = character(0),
+                      supprimee = logical(0)))
+  }
+  ids <- .liste_ids_sql(pids)
+  DBI::dbGetQuery(db, log_query(glue::glue("
+    SELECT a.id, a.date, t.libelle AS type_action, d.libelle AS domaine,
+           (SELECT count(*) FROM gestcons.docs_animations x
+             WHERE x.animation_id = a.id)::int AS documents,
+           (SELECT string_agg(x.id::text, ',' ORDER BY x.id) FROM gestcons.docs_animations x
+             WHERE x.animation_id = a.id) AS docs_ids,
+           NOT EXISTS (SELECT 1 FROM gestcons.animation_parcelles x
+                        WHERE x.animation_id = a.id
+                          AND x.parcelle_id NOT IN ({ids})) AS supprimee
+      FROM gestcons.animations a
+      LEFT JOIN gestcons.dico_type_action_animation t ON t.id = a.type_action_id
+      LEFT JOIN gestcons.dico_domaine_animation d ON d.id = a.domaine_animation_id
+     WHERE EXISTS (SELECT 1 FROM gestcons.animation_parcelles x
+                    WHERE x.animation_id = a.id AND x.parcelle_id IN ({ids}))
+     ORDER BY a.date, a.id
+  ")))
+}
+
+# Dans la transaction de l'appelant, AVANT de supprimer les parcelles `pids` :
+# leurs liens d'action, puis les actions qui n'ont plus aucune parcelle.
+# `annonce` : l'inventaire (inventaire_actions_parcelles) qu'a montré la
+# confirmation ; vide, ou NULL, quand rien n'a été annoncé. C'est un plafond :
+# l'inventaire est lu avant, hors transaction. Si une autre session a, depuis,
+# lié une action de plus à ces parcelles, privé de ses autres parcelles une
+# action annoncée comme gardée, ou joint un document à une action annoncée
+# comme supprimée, l'erreur annule tout plutôt que de supprimer ce que
+# personne n'a vu annoncer. Les liens sont lus par le DELETE même
+# (RETURNING) : aucun lien ne peut partir sans passer par le contrôle.
+# Renvoie les nombres de liens retirés et d'actions touchées, les actions
+# supprimées, leurs documents et les fichiers de ceux-ci, à effacer une fois
+# la transaction validée.
+retirer_actions_parcelles <- function(conn, pids, docs_root, annonce) {
+  pids <- suppressWarnings(as.integer(pids))
+  pids <- unique(pids[!is.na(pids)])
+  if (!length(pids)) {
+    return(list(n_liens = 0L, n_touchees = 0L, n_actions = 0L, ids = integer(0),
+                n_docs = 0L, docs_ids = integer(0), fichiers = character(0)))
+  }
+  change <- "les actions liées ont changé entre-temps ; annulez, puis recommencez pour voir la situation à jour."
+  liens <- DBI::dbGetQuery(conn, log_query(glue::glue("
+    DELETE FROM gestcons.animation_parcelles
+     WHERE parcelle_id IN ({.liste_ids_sql(pids)})
+    RETURNING animation_id
+  ")))$animation_id
+  touchees <- unique(liens)
+  if (length(setdiff(touchees, annonce$id))) stop(change, call. = FALSE)
+  res <- c(list(n_liens = length(liens), n_touchees = length(touchees)),
+           supprimer_actions_sans_parcelle(conn, touchees, docs_root))
+  sup <- annonce$supprimee %in% TRUE
+  docs_annonces <- unlist(strsplit(as.character(annonce$docs_ids[sup]), ",", fixed = TRUE))
+  if (length(setdiff(res$ids, annonce$id[sup])) ||
+      length(setdiff(as.character(res$docs_ids), docs_annonces))) {
+    stop(change, call. = FALSE)
+  }
+  res
+}
+
+# Ce que la confirmation d'un retrait dit des actions (`inv` :
+# inventaire_actions_parcelles) : rien si aucune n'est liée aux parcelles ;
+# sinon, que leurs liens partent, et, une à une, les actions supprimées.
+ui_actions_retrait <- function(inv, une_parcelle = FALSE) {
+  if (is.null(inv) || nrow(inv) == 0) return(NULL)
+  sup    <- inv[inv$supprimee %in% TRUE, , drop = FALSE]
+  autres <- inv[!inv$supprimee %in% TRUE, , drop = FALSE]
+  n_docs <- sum(sup$documents)
+  ligne <- function(i) {
+    sprintf("n° %d du %s : %s (%s)%s", sup$id[i], format(as.Date(sup$date[i]), "%d/%m/%Y"),
+            sup$type_action[i], sup$domaine[i],
+            if (sup$documents[i] == 1) ", avec 1 document"
+            else if (sup$documents[i] > 1) sprintf(", avec %d documents", sup$documents[i])
+            else "")
+  }
+  # Une parcelle n'a qu'un lien par action : clé (animation_id, parcelle_id).
+  liens <- if (!une_parcelle) "leurs liens d'action seront retirés"
+           else if (nrow(inv) == 1) "ce lien sera retiré"
+           else "ces liens seront retirés"
+  shiny::tagList(
+    shiny::tags$p(sprintf("%s à %d action(s) : %s.",
+                          if (une_parcelle) "Cette parcelle est liée" else "Ces parcelles sont liées",
+                          nrow(inv), liens)),
+    if (nrow(sup) > 0) shiny::tagList(
+      shiny::tags$p(shiny::tags$strong(sprintf(
+        "%d action(s) n'auront plus aucune parcelle et seront supprimées :", nrow(sup)))),
+      shiny::tags$ul(lapply(seq_len(nrow(sup)), function(i) shiny::tags$li(ligne(i)))),
+      # Même phrase qu'à la suppression d'une action (mod_actions.R).
+      if (n_docs > 0) {
+        shiny::tags$p(sprintf("%d document(s) joint(s) seront supprimé(s), fichiers compris.", n_docs))
+      }
+    ),
+    if (nrow(autres) == 1) {
+      shiny::tags$p(sprintf("L'action n° %d garde ses autres parcelles.", autres$id[1]))
+    } else if (nrow(autres) > 1) {
+      shiny::tags$p(sprintf("Les actions n° %s gardent leurs autres parcelles.",
+                            paste(autres$id, collapse = ", ")))
+    },
+    if (nrow(sup) > 0) shiny::tags$p(shiny::tags$strong("Cette suppression est irréversible."))
+  )
+}
+
+# Le bilan d'un retrait côté actions (retirer_actions_parcelles), à ajouter au
+# message affiché et au journal. Vide si aucune action n'était liée. Le
+# message compte des actions, comme la confirmation ; le journal garde aussi
+# le nombre de liens.
+bilan_actions_txt <- function(b) {
+  if (!isTRUE(b$n_liens > 0)) return("")
+  paste0(" ", b$n_touchees, " action(s) détachée(s)",
+         if (isTRUE(b$n_actions > 0)) {
+           paste0(", dont ", b$n_actions, " supprimée(s)",
+                  if (isTRUE(b$n_docs > 0)) paste0(" avec ", b$n_docs, " document(s)"))
+         }, ".")
+}
+bilan_actions_log <- function(b) {
+  if (!isTRUE(b$n_liens > 0)) return("")
+  paste0(" ; ", b$n_liens, " lien(s) d'action retiré(s) sur ", b$n_touchees, " action(s)",
+         if (length(b$ids)) {
+           paste0(", action(s) supprimée(s) : n° ", paste(b$ids, collapse = ", "),
+                  if (isTRUE(b$n_docs > 0)) paste0(" (", b$n_docs, " document(s))"))
+         })
+}
+
 # Toutes les lignes dans la transaction de l'appelant ; les fichiers des
 # actions supprimées sont seulement RENVOYÉS, pour être effacés une fois la
 # transaction validée (même règle que la suppression d'une action,
@@ -1345,32 +1525,9 @@ supprimer_site_complet <- function(conn, sid, type_site_id, docs_root, exiger_vi
   }
 
   # 2. Les actions restées sans aucune parcelle, avec leurs documents
-  fichiers <- character(0)
-  n_actions <- 0L
-  for (a in list(
-    list(table = "gestcons.animations", ids = inv$actions_f,
-         docs  = "gestcons.docs_animations",
-         liens = c("gestcons.animation_parcelles",
-                   "gestcons.animation_utilisateurs",
-                   "gestcons.animation_acteurs")))) {
-    if (!length(a$ids)) next
-    ids <- DBI::dbGetQuery(conn, log_query(glue::glue("
-      SELECT t.id FROM {a$table} t
-       WHERE t.id IN ({.liste_ids_sql(a$ids)})
-         AND NOT EXISTS (SELECT 1 FROM {a$liens[1]} x WHERE x.animation_id = t.id)
-    ")))$id
-    if (!length(ids)) next
-    ids <- .liste_ids_sql(ids)
-    docs <- DBI::dbGetQuery(conn, glue::glue(
-      "SELECT url, nom_fichier FROM {a$docs} WHERE animation_id IN ({ids})"))
-    if (nrow(docs) > 0) {
-      fichiers <- c(fichiers, unname(mapply(function(u, f) docs_chemin(docs_root, u, f),
-                                            docs$url, docs$nom_fichier)))
-    }
-    tx_execute(conn, glue::glue("DELETE FROM {a$docs} WHERE animation_id IN ({ids})"))
-    for (t in a$liens) tx_execute(conn, glue::glue("DELETE FROM {t} WHERE animation_id IN ({ids})"))
-    n_actions <- n_actions + tx_execute(conn, glue::glue("DELETE FROM {a$table} WHERE id IN ({ids})"))
-  }
+  act <- supprimer_actions_sans_parcelle(conn, inv$actions_f, docs_root)
+  fichiers <- act$fichiers
+  n_actions <- act$n_actions
 
   # 3. Le contrat de préfiguration, conditions revérifiées au moment d'agir
   n_prefig <- 0L

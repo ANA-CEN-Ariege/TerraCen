@@ -219,7 +219,8 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
     parcelle_editee      <- reactiveVal(NULL)   # pid ouvert dans la modale
     parcelle_editee_lbl  <- reactiveVal(NULL)   # son libellé, pour les messages
     dico_proprio_global  <- reactiveVal(list())
-    parcelles_a_retirer  <- reactiveVal(NULL)   # lot visé par ⇧ + rectangle
+    parcelles_a_retirer  <- reactiveVal(NULL)   # lot à retirer, figé à l'ouverture de la confirmation
+    retrait_annonce      <- reactiveVal(NULL)   # actions annoncées par la confirmation ouverte (lot ou parcelle seule)
     parcelles_a_modifier <- reactiveVal(NULL)   # lot ouvert dans la modale par lot
     polygones_temp       <- reactiveVal(list())  # périmètres tracés, pas encore enregistrés
 
@@ -1265,49 +1266,86 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
                 sprintf("%d parcelle(s) ajoutée(s) à la sélection.", nrow(df)))
     }, ignoreInit = TRUE)
 
-    #' Retrait en lot, confirmé après un ⇧ + rectangle.
-    #' La liaison de source géométrique est en NO ACTION : elle doit être purgée
-    #' avant les parcelles, d'où le CTE — un seul ordre, tout ou rien.
-    observeEvent(input$retrait_lot_confirm, {
-      sid <- secteur_id()
-      ids <- parcelles_a_retirer()
-      req(sid, length(ids) > 0)
-      if (!isTRUE(can_edit())) return(invisible(NULL))
+    #' parcelles_base.id des parcelles du secteur parmi `ids`. `db` : le pool
+    #' pour la confirmation, la connexion de la transaction pour le retrait.
+    .pids_secteur <- function(db, sid, ids) {
+      DBI::dbGetQuery(db, log_query(glue::glue("
+        SELECT id FROM gestcons.parcelles_base
+         WHERE site_id = {as.integer(sid)} AND perimetre AND id IN ({.ids_sql(ids)})
+      ")))$id
+    }
+
+    #' Retrait de parcelles du secteur, en une transaction, tout ou rien :
+    #' liens d'action et actions restées sans parcelle (retirer_actions_parcelles,
+    #' même règle que la suppression d'un secteur), source géométrique — clé en
+    #' NO ACTION —, périmètre manuel, puis les parcelles. `annonce` : les
+    #' actions que la confirmation a annoncées, un plafond. NULL si la
+    #' transaction échoue — refus de la base ou plafond dépassé —, rien
+    #' n'étant alors retiré ; sinon le bilan, une fois effacés les fichiers des
+    #' documents d'action supprimés.
+    .retirer_du_secteur <- function(sid, ids, annonce) {
       in_vals <- .ids_sql(ids)
-      n <- tryCatch(pool::poolWithTransaction(con, function(conn) {
+      bilan <- tryCatch(pool::poolWithTransaction(con, function(conn) {
+        act <- retirer_actions_parcelles(conn, .pids_secteur(conn, sid, ids), docs_root, annonce)
         safe_db_execute(conn, glue::glue("
           DELETE FROM gestcons.parcelles_sources_geom
            WHERE parcelle_id IN (
              SELECT p.id FROM gestcons.parcelles_base p
               WHERE p.site_id = {sid} AND p.perimetre AND p.id IN ({in_vals}))
         "))
-        # Les périmètres manuels AVANT les parcelles : `parcellaire_id` étant
-        # polymorphe, aucune clé étrangère ne les relie, et c'est la parcelle
-        # seule qui dit lesquels viser. Supprimée d'abord, l'information est
-        # perdue et la géométrie reste orpheline.
+        # Les périmètres manuels avant les parcelles, qui seules disent
+        # lesquels viser (`parcellaire_id` est polymorphe, sans clé
+        # étrangère). Redondant avec trg_del_perimetre_manuel (BEFORE DELETE
+        # sur parcelles_base), qui purge le polygone d'une parcelle de type 2 ;
+        # gardé explicite pour que tout ce qui part se lise ici.
         safe_db_execute(conn, glue::glue("
           DELETE FROM gestcons.perimetre_parcellaire_manuel pm
            USING gestcons.parcelles_base p
            WHERE pm.id = p.parcellaire_id AND p.type_parcelle_id = 2
              AND p.site_id = {sid} AND p.perimetre AND p.id IN ({in_vals})
         "))
-        safe_db_execute(conn, glue::glue("
+        n <- safe_db_execute(conn, glue::glue("
           DELETE FROM gestcons.parcelles_base
            WHERE site_id = {sid} AND perimetre AND id IN ({in_vals})
         "))
+        c(list(n = as.integer(n)), act)
       }), error = function(e) {
-        showToast("error", "Erreur de retrait", conditionMessage(e)); NULL
+        showToast("error", "Retrait impossible", paste("Rien n'a été retiré :", conditionMessage(e)))
+        NULL
       })
-      if (is.null(n)) return(invisible(NULL))
+      if (is.null(bilan)) return(NULL)
+      for (chemin in bilan$fichiers) {
+        if (file.exists(chemin)) try(unlink(chemin, force = TRUE), silent = TRUE)
+      }
+      # Des actions ont perdu des parcelles, voire disparu : l'onglet Actions
+      # se recharge par le déclencheur global.
+      if (bilan$n_liens > 0 && !is.null(contrats_update_trigger)) {
+        contrats_update_trigger(isolate(contrats_update_trigger()) + 1L)
+      }
+      bilan
+    }
+
+    #' Retrait du lot sélectionné : bouton « 🗑 Retirer les N parcelle(s) » de
+    #' la confirmation qu'ouvre « 🗑 Retirer du secteur (N) »
+    #' (retirer_selection_secteur).
+    observeEvent(input$retrait_lot_confirm, {
+      sid <- secteur_id()
+      ids <- parcelles_a_retirer()
+      req(sid, length(ids) > 0)
+      if (!isTRUE(can_edit())) return(invisible(NULL))
+      bilan <- .retirer_du_secteur(sid, ids, retrait_annonce())
+      if (is.null(bilan)) return(invisible(NULL))
       removeModal()
-      parcelles_a_retirer(NULL)
+      parcelles_a_retirer(NULL); retrait_annonce(NULL)
       .vider_selection_secteur()
       refresh_trigger(isolate(refresh_trigger()) + 1)
       showToast("warning", "Secteur",
-                sprintf("🗑 %s parcelle(s) retirée(s) du secteur.", n))
+                paste0(sprintf("🗑 %s parcelle(s) retirée(s) du secteur.", bilan$n),
+                       bilan_actions_txt(bilan)))
       log_action(session, current_user_rv,
-                 paste0("Stratégie foncière : ", n,
-                        " parcelle(s) retirée(s) du secteur #", sid))
+                 paste0("Stratégie foncière : ", bilan$n,
+                        " parcelle(s) retirée(s) du secteur #", sid,
+                        bilan_actions_log(bilan)))
     })
 
     #' Surbrillance des parcelles du secteur sélectionnées : contour rouge épais,
@@ -1347,18 +1385,17 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
     # parcelles.
     observeEvent(secteur_id(), { .vider_selection_secteur() }, ignoreNULL = FALSE)
 
-    #' Fiche d'une parcelle, ouverte depuis le pied de carte quand une seule est
-    #' sélectionnée — comme « Modifier » pour la continuité d'un site. Plusieurs
-    #' sélectionnées : la modale d'édition par lot, juste en dessous.
-    observeEvent(input$parc_modifier, {
-      sel <- selection_secteur()
-      if (length(sel) == 0 || !isTRUE(can_edit())) return(invisible(NULL))
-      if (length(sel) > 1) return(.modale_modifier_lot(sel))
+    #' Fiche d'une parcelle (`pid` : parcelles_base.id), ouverte depuis le pied
+    #' de carte quand une seule est sélectionnée — comme « Modifier » pour la
+    #' continuité d'un site. « Annuler » dans la confirmation de son retrait,
+    #' qui la remplace (Shiny n'empile pas les modales), la rouvre : elle
+    #' repart de l'état enregistré, comme dans l'onglet Actions.
+    .fiche_parcelle_secteur <- function(pid) {
       d <- parcelles_secteur()
       if (is.null(d)) return(invisible(NULL))
-      ligne <- sf::st_drop_geometry(d)[as.character(d$pid) == sel[1], , drop = FALSE]
+      ligne <- sf::st_drop_geometry(d)[as.character(d$pid) == pid, , drop = FALSE]
       if (nrow(ligne) == 0) return(invisible(NULL))
-      parcelle_editee(sel[1])
+      parcelle_editee(pid)
       parcelle_editee_lbl(as.character(ligne$idpar[1]))
       showModal(modalDialog(
         title = htmltools::HTML(glue::glue("{ligne$idpar[1]} — secteur")),
@@ -1380,6 +1417,15 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
                       value = if (is.na(ligne$remarque[1])) "" else ligne$remarque[1],
                       rows = 4, width = "100%")
       ))
+    }
+
+    #' Plusieurs parcelles sélectionnées : la modale d'édition par lot, juste en
+    #' dessous.
+    observeEvent(input$parc_modifier, {
+      sel <- selection_secteur()
+      if (length(sel) == 0 || !isTRUE(can_edit())) return(invisible(NULL))
+      if (length(sel) > 1) return(.modale_modifier_lot(sel))
+      .fiche_parcelle_secteur(sel[1])
     })
 
     #' Édition par lot. Même convention que l'édition en masse de l'onglet
@@ -1424,8 +1470,18 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
     #' Retrait du lot sélectionné, confirmation d'abord.
     observeEvent(input$retirer_selection_secteur, {
       sel <- selection_secteur()
-      if (length(sel) == 0 || !isTRUE(can_edit())) return(invisible(NULL))
-      parcelles_a_retirer(sel)
+      sid <- secteur_id()
+      if (length(sel) == 0 || is.null(sid) || !isTRUE(can_edit())) return(invisible(NULL))
+      # Les actions liées à ces parcelles : leurs liens partent avec elles, et
+      # celles qui n'auraient plus aucune parcelle sont supprimées. La
+      # confirmation les nomme ; sans cet inventaire, pas de confirmation.
+      inv <- tryCatch(inventaire_actions_parcelles(con, .pids_secteur(con, sid, sel)),
+                      error = function(e) e)
+      if (inherits(inv, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(inv))
+        return(invisible(NULL))
+      }
+      parcelles_a_retirer(sel); retrait_annonce(inv)
       showModal(modalDialog(
         title = "🗑 Retirer des parcelles du secteur",
         easyClose = TRUE,
@@ -1436,9 +1492,9 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
                        class = "btn btn-danger")
         ),
         tags$p(htmltools::HTML(glue::glue(
-          "<strong>{length(sel)}</strong> parcelle(s) vont être détachées du ",
-          "secteur. Leur historique d'actions est supprimé avec elles."
-        )))
+          "<strong>{length(sel)}</strong> parcelle(s) vont être détachées du secteur."
+        ))),
+        ui_actions_retrait(inv, une_parcelle = length(sel) == 1)
       ))
     })
 
@@ -1968,44 +2024,71 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
                         " parcelle(s) du secteur #", sid, " modifiée(s) par lot"))
     })
 
-    #' Retrait. La liaison de source géométrique est en NO ACTION : il faut la
-    #' purger avant, sous peine d'échec. Un seul ordre SQL.
+    #' Retrait d'une parcelle, depuis sa fiche : même transaction que le retrait
+    #' en lot (.retirer_du_secteur). `annonce` : les actions annoncées par la
+    #' confirmation, ou l'inventaire vide quand il n'y en a pas eu.
+    .parc_retirer_go <- function(sid, pid, lbl, annonce) {
+      # Lu tout de suite : passé comme `parcelle_editee_lbl() %||% …`, le
+      # libellé ne serait évalué qu'à son premier usage, après le vidage
+      # ci-dessous, et le message dirait « parcelle #<pid> ».
+      force(lbl)
+      bilan <- .retirer_du_secteur(sid, pid, annonce)
+      if (is.null(bilan)) return(invisible(NULL))
+      removeModal(); parcelle_editee(NULL); parcelle_editee_lbl(NULL); retrait_annonce(NULL)
+      .vider_selection_secteur()
+      refresh_trigger(isolate(refresh_trigger()) + 1)
+      # Sans accord : le libellé est aussi bien « périmètre manuel n°… ».
+      showToast("warning", "Parcelle retirée",
+                paste0("Retrait du secteur effectué : ", lbl, ".", bilan_actions_txt(bilan)))
+      log_action(session, current_user_rv,
+                 paste0("Stratégie foncière : retrait de ", lbl, " du secteur #", sid,
+                        bilan_actions_log(bilan)))
+    }
+
+    #' Sans action liée, le retrait part directement, comme avant. Si une action
+    #' vise la parcelle, une confirmation d'abord : elle dit que ses liens
+    #' partent, et quelles actions seraient supprimées.
     observeEvent(input$parc_retirer, {
       sid <- secteur_id(); pid <- parcelle_editee()
       req(sid, pid)
       if (!isTRUE(can_edit())) return(invisible(NULL))
       lbl <- parcelle_editee_lbl() %||% paste0("parcelle #", pid)
-      in_vals <- .ids_sql(pid)
-      n <- tryCatch(pool::poolWithTransaction(con, function(conn) {
-        safe_db_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles_sources_geom
-           WHERE parcelle_id IN (
-             SELECT p.id FROM gestcons.parcelles_base p
-              WHERE p.site_id = {sid} AND p.perimetre AND p.id IN ({in_vals}))
-        "))
-        # Même ordre qu'au retrait en lot : le périmètre manuel d'abord, la
-        # parcelle qui le désigne ensuite.
-        safe_db_execute(conn, glue::glue("
-          DELETE FROM gestcons.perimetre_parcellaire_manuel pm
-           USING gestcons.parcelles_base p
-           WHERE pm.id = p.parcellaire_id AND p.type_parcelle_id = 2
-             AND p.site_id = {sid} AND p.perimetre AND p.id IN ({in_vals})
-        "))
-        safe_db_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles_base
-           WHERE site_id = {sid} AND perimetre AND id IN ({in_vals})
-        "))
-      }), error = function(e) {
-        showToast("error", "Erreur de retrait", conditionMessage(e)); NULL
-      })
-      if (is.null(n)) return(invisible(NULL))
-      removeModal(); parcelle_editee(NULL); parcelle_editee_lbl(NULL)
-      .vider_selection_secteur()
-      refresh_trigger(isolate(refresh_trigger()) + 1)
-      showToast("warning", "Parcelle retirée",
-                paste0(lbl, " a été retirée du secteur."))
-      log_action(session, current_user_rv,
-                 paste0("Stratégie foncière : ", lbl, " retirée du secteur #", sid))
+      inv <- tryCatch(inventaire_actions_parcelles(con, .pids_secteur(con, sid, pid)),
+                      error = function(e) e)
+      if (inherits(inv, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(inv))
+        return(invisible(NULL))
+      }
+      if (nrow(inv) == 0) return(.parc_retirer_go(sid, pid, lbl, inv))
+      retrait_annonce(inv)
+      showModal(modalDialog(
+        title = "🗑 Retirer la parcelle du secteur",
+        easyClose = TRUE,
+        footer = tagList(
+          actionButton(ns("parc_retirer_annuler"), "Annuler"),
+          actionButton(ns("parc_retirer_confirm"), "🗑 Retirer la parcelle",
+                       class = "btn btn-danger")
+        ),
+        # D'un bloc : en éléments séparés, htmltools mettrait un retour à la
+        # ligne, donc une espace, avant le point.
+        tags$p(htmltools::HTML(sprintf("À retirer du secteur : <strong>%s</strong>.",
+                                       htmltools::htmlEscape(lbl)))),
+        ui_actions_retrait(inv, une_parcelle = TRUE)
+      ))
+    })
+
+    observeEvent(input$parc_retirer_annuler, {
+      pid <- parcelle_editee(); req(pid)
+      retrait_annonce(NULL)
+      .fiche_parcelle_secteur(pid)
+    })
+
+    observeEvent(input$parc_retirer_confirm, {
+      sid <- secteur_id(); pid <- parcelle_editee()
+      req(sid, pid)
+      if (!isTRUE(can_edit())) return(invisible(NULL))
+      .parc_retirer_go(sid, pid, parcelle_editee_lbl() %||% paste0("parcelle #", pid),
+                       retrait_annonce())
     })
 
     #' -------------------------

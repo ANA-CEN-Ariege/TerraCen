@@ -4536,14 +4536,46 @@ sites_server <- function(
     })
 
     # Retrait du périmètre (en lot) : confirmation puis suppression.
+    #
+    # parcelles_base.id des parcelles de la continuité du site désignées par
+    # leur idpar. `db` : le pool pour la confirmation, la connexion de la
+    # transaction pour le retrait.
+    .pids_continuite <- function(db, sid, idpars) {
+      if (is.null(sid) || !length(idpars)) return(integer(0))
+      in_vals <- paste(DBI::dbQuoteString(db, idpars), collapse = ",")
+      DBI::dbGetQuery(db, log_query(glue("
+        SELECT p.id
+          FROM gestcons.parcelles_base p
+          JOIN gestcons.dico_cadastre c ON c.id = p.parcellaire_id
+         WHERE p.site_id = {as.integer(sid)} AND p.perimetre
+           AND c.idpar IN ({in_vals})
+      ")))$id
+    }
+    # Le site, la sélection et les actions que la confirmation a montrés,
+    # figés à son ouverture : le retrait porte sur cette sélection-là, et ne
+    # touche aucune autre action (retirer_actions_parcelles).
+    perimetre_retrait_annonce <- reactiveVal(NULL)
+
     observeEvent(input$perimetre_retirer, {
       if (!isTRUE(can_edit_site())) return()
       sel <- perimetre_selection()
       if (length(sel) == 0) return()
+      sid <- site_id_edition()
+      # Les actions liées à ces parcelles : leurs liens partent avec elles, et
+      # celles qui n'auraient plus aucune parcelle sont supprimées. La
+      # confirmation les nomme ; sans cet inventaire, pas de confirmation.
+      inv <- tryCatch(inventaire_actions_parcelles(con, .pids_continuite(con, sid, sel)),
+                      error = function(e) e)
+      if (inherits(inv, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(inv))
+        return(invisible(NULL))
+      }
+      perimetre_retrait_annonce(list(sid = sid, sel = sel, inv = inv))
       showModal(modalDialog(
         title = "Retirer de la continuité du site conservatoire",
         tags$p(sprintf("Retirer %d parcelle(s) de la continuité du site conservatoire ? Elles ne deviennent PAS des parcelles du site.",
                        length(sel))),
+        ui_actions_retrait(inv, une_parcelle = length(sel) == 1),
         footer = tagList(
           actionButton(ns("perimetre_retirer_confirm"), "🗑 Confirmer le retrait", class = "btn btn-danger"),
           modalButton("Annuler")
@@ -4554,36 +4586,45 @@ sites_server <- function(
 
     observeEvent(input$perimetre_retirer_confirm, {
       if (!isTRUE(can_edit_site())) return()
-      sid <- site_id_edition()
-      sel <- perimetre_selection()
-      req(sid)
+      a <- perimetre_retrait_annonce()
+      req(a, a$sid)
+      sid <- a$sid
+      sel <- a$sel
       if (length(sel) == 0) return()
-      in_vals <- paste(dbQuoteString(con, sel), collapse = ",")
-      # Un seul ordre SQL : la liaison de source géométrique est purgée avec la
-      # parcelle. Sa clé étrangère est en NO ACTION, donc vérifiée en fin
-      # d'instruction — les deux DELETE d'un même ordre ne se gênent pas.
-      n <- safe_db_execute(con, glue("
-        WITH cibles AS (
-          SELECT p.id
-          FROM gestcons.parcelles_base p
-          JOIN gestcons.dico_cadastre c ON c.id = p.parcellaire_id
-          WHERE p.site_id = {sid} AND p.perimetre
-            AND c.idpar IN ({in_vals})
-        ), purge AS (
-          DELETE FROM gestcons.parcelles_sources_geom
-          WHERE parcelle_id IN (SELECT id FROM cibles)
-        )
-        DELETE FROM gestcons.parcelles_base
-        WHERE id IN (SELECT id FROM cibles)
-      "))
+      # Une transaction : les liens d'action et les actions restées sans
+      # parcelle (retirer_actions_parcelles, même règle que la suppression d'un
+      # site), la source géométrique — clé en NO ACTION —, puis les parcelles.
+      # Hors transaction, un refus de la base était avalé et annoncé en vert
+      # « 0 parcelle(s) retirée(s) ».
+      bilan <- tryCatch(pool::poolWithTransaction(con, function(conn) {
+        pids <- .pids_continuite(conn, sid, sel)
+        act <- retirer_actions_parcelles(conn, pids, docs_root, a$inv)
+        n <- 0L
+        if (length(pids)) {
+          ids <- .liste_ids_sql(pids)
+          tx_execute(conn, glue("DELETE FROM gestcons.parcelles_sources_geom WHERE parcelle_id IN ({ids})"))
+          n <- tx_execute(conn, glue("DELETE FROM gestcons.parcelles_base WHERE id IN ({ids})"))
+        }
+        c(list(n = as.integer(n)), act)
+      }), error = function(e) {
+        showToast("error", "Retrait impossible", paste("Rien n'a été retiré :", conditionMessage(e)))
+        NULL
+      })
+      if (is.null(bilan)) return(invisible(NULL))
+      for (chemin in bilan$fichiers) {
+        if (file.exists(chemin)) try(unlink(chemin, force = TRUE), silent = TRUE)
+      }
       removeModal()
+      perimetre_retrait_annonce(NULL)
       clear_perimetre_selection()
       perimetre_trigger(isolate(perimetre_trigger()) + 1)
       resume_site_trigger(isolate(resume_site_trigger()) + 1)
       if (!is.null(contrats_update_trigger)) contrats_update_trigger(isolate(contrats_update_trigger()) + 1L)
-      showToast("success", "Continuité du site conservatoire", sprintf("%s parcelle(s) retirée(s).", n))
+      showToast("success", "Continuité du site conservatoire",
+                paste0(sprintf("%s parcelle(s) retirée(s).", bilan$n), bilan_actions_txt(bilan)))
       log_action(session, current_user_rv,
-                 paste0("Site #", sid, " : ", n, " parcelle(s) retirée(s) de la continuité du site conservatoire"))
+                 paste0("Site #", sid, " : ", bilan$n, " parcelle(s) retirée(s) de la continuité du site conservatoire",
+                        bilan_actions_log(bilan)))
     })
 
     #' Modification d'une parcelle de la continuité du site conservatoire.
