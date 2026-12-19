@@ -93,7 +93,9 @@
 -- passe pas par le pager de psql, qui attendrait une touche, verrous tenus.
 --
 -- RETOUR ARRIÈRE : scripts/migration_fusion_animations_retour.sql, marche à
--- suivre dans son en-tête (essayé sur la base réelle le 2026-12-19).
+-- suivre dans son en-tête. Essayé le 2026-12-19 sur une copie locale de la
+-- base : après migration puis retour, schéma, données et séquences sont
+-- revenus à l'identique.
 --
 -- À passer depuis le Mac, dans /Users/claude/Developpements/TerraCen, à une
 -- heure creuse :
