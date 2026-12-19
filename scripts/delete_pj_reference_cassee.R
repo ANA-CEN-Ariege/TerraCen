@@ -16,7 +16,8 @@
 #
 # SÉCURITÉS :
 #   - DRY-RUN par défaut : affiche ce qui serait fait, ne modifie RIEN.
-#     Il faut APPLY=1 (ou APPLY=true) pour exécuter réellement.
+#     Il faut APPLY=1 (ou APPLY=true) pour exécuter réellement, et, sans
+#     filtre ONLY_…, TOUT=1 en plus : tout le CSV est alors traité.
 #   - Re-vérifie que le fichier est TOUJOURS absent avant d'agir (sinon ignore),
 #     d'après l'url, dans les Docs des DEUX instances : le test et la prod
 #     partagent la base, mais chacun a son dossier Docs/, et une pièce jointe
@@ -33,8 +34,11 @@
 #     ONLY_TABLE  : ne garder que cette table
 #     ONLY_ROW_ID : ne garder que cette clé de ligne
 #   Le filtre appliqué s'affiche en tête. Une autre variable ONLY_… (faute de
-#   frappe) ou un filtre posé vide arrête le script : sinon, TOUT le CSV
-#   serait traité. Sous sudo, poser les variables DANS la commande lancée
+#   frappe) ou un filtre posé vide arrête le script : le filtre visé ne
+#   s'appliquerait pas. Sans aucun filtre, APPLY=1 exige TOUT=1 : des filtres
+#   tous perdus en route ne valent donc plus « tout traiter ». Si un seul des
+#   deux se perd, l'autre s'applique seul : la ligne « Filtre : » du DRY-RUN
+#   le montre. Sous sudo, poser les variables DANS la commande lancée
 #   (sudo -u shiny -H bash -c '… ONLY_ROW_ID=42 APPLY=1 Rscript …') : posées
 #   devant sudo, elles sont effacées sans erreur (vérifié sur le serveur).
 #
@@ -51,7 +55,7 @@
 #     ONLY_TABLE=docs_contrat_foncier ONLY_ROW_ID=42 APPLY=1 \
 #       Rscript scripts/delete_pj_reference_cassee.R
 #     # 3) Toutes les références cassées du CSV, pour de vrai :
-#     APPLY=1 Rscript scripts/delete_pj_reference_cassee.R
+#     TOUT=1 APPLY=1 Rscript scripts/delete_pj_reference_cassee.R
 # =============================================================================
 
 suppressPackageStartupMessages({
@@ -64,12 +68,14 @@ suppressPackageStartupMessages({
 ## ---- Paramètres -------------------------------------------------------------
 BROKEN_CSV  <- Sys.getenv("BROKEN_CSV", "pj_references_cassees.csv")
 APPLY       <- tolower(Sys.getenv("APPLY", "0")) %in% c("1", "true", "yes", "oui")
+TOUT        <- tolower(Sys.getenv("TOUT",  "0")) %in% c("1", "true", "yes", "oui")
 ONLY_TABLE  <- Sys.getenv("ONLY_TABLE", "")
 ONLY_ROW_ID <- Sys.getenv("ONLY_ROW_ID", "")
 SCHEMA      <- "gestcons"
 
 ## Une variable ONLY_… mal orthographiée (ONLY_ROWID…) ou un filtre posé vide
-## ne filtrerait rien : c'est TOUT le CSV qui serait traité. On refuse.
+## ne filtrerait rien : le traitement serait plus large que voulu, voire tout
+## le CSV. On refuse.
 FILTRES   <- c("ONLY_TABLE", "ONLY_ROW_ID")
 env       <- Sys.getenv()
 inconnues <- setdiff(grep("^only", names(env), ignore.case = TRUE, value = TRUE), FILTRES)
@@ -80,7 +86,18 @@ if (length(inconnues)) {
 vides <- intersect(FILTRES, names(env)[env == ""])
 if (length(vides)) {
   stop("Filtre posé mais vide : ", paste(vides, collapse = ", "),
-       " (lui donner une valeur, ou le retirer pour traiter tout le CSV)", call. = FALSE)
+       " (lui donner une valeur, ou le retirer)", call. = FALSE)
+}
+## Sans aucun filtre, APPLY=1 traite TOUT le CSV : il faut le demander
+## (TOUT=1). Des filtres tous perdus en route (posés devant sudo, qui les
+## efface, ou sur une ligne précédente sans export) ne passent ainsi plus pour
+## une demande de tout.
+if (APPLY && !nzchar(ONLY_TABLE) && !nzchar(ONLY_ROW_ID) && !TOUT) {
+  stop("APPLY=1 sans filtre traiterait TOUT le CSV.",
+       "\n  Pour tout traiter : TOUT=1 APPLY=1. Pour une seule référence :",
+       " ONLY_TABLE et ONLY_ROW_ID.",
+       "\n  Sous sudo, poser les variables dans la commande lancée :",
+       " posées devant sudo, elles sont effacées.", call. = FALSE)
 }
 
 ## Tables où la ligne entière représente la PJ -> on SUPPRIME la ligne.
@@ -273,7 +290,12 @@ cat("\n")
 ## ---- Exécution --------------------------------------------------------------
 if (!APPLY) {
   cat("DRY-RUN : rien n'a été modifié.\n")
-  cat("Pour exécuter : relancer avec APPLY=1 (idéalement après une sauvegarde).\n")
+  cat(sprintf("Pour exécuter : relancer avec %s (idéalement après une sauvegarde).\n",
+              if (length(actifs)) "APPLY=1 et les mêmes filtres" else "TOUT=1 APPLY=1"))
+  if (!length(actifs)) {
+    cat("Pour une seule référence : ONLY_TABLE et ONLY_ROW_ID, posés dans la commande",
+        "lancée par sudo (posés devant sudo, ils sont effacés).\n")
+  }
   quit(save = "no")
 }
 
