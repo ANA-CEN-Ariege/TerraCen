@@ -145,7 +145,13 @@ sites_server <- function(
     site_id_edition <- reactiveVal(NULL)
     parcelles_en_attente <- reactiveVal(character(0))
     polygones_en_attente <- reactiveVal(list())
-    a_supprimer_bbox <- reactiveVal(NULL)  # data.frame avec parcelle_db_id / type_parcelle_id / code_affiche
+    # « 🗑 Retirer du site » : le site, les lignes de la sélection
+    # (.site_sel_rows) et les actions que la confirmation a montrés, figés à
+    # son ouverture (site_sel_retirer).
+    site_retrait_annonce <- reactiveVal(NULL)
+    # « ➡️ Basculer en continuité » : les parcelles retenues (site_sel_basculer).
+    # Elles restent en base ; seuls leurs liens de contrat sont supprimés,
+    # malgré le nom.
     parcelle_a_supprimer_site <- reactiveVal(NULL)
     
     # Remplacer les CHOIX d'un selectize fait transiter son input par une valeur
@@ -1390,7 +1396,8 @@ sites_server <- function(
     # petit utilitaire local
     .near0 <- function(a, b, tol = 1e-6) isTRUE(abs(a - b) <= tol)
     
-    # traite une bbox: selon shift -> ajout sélection (cadastre) OU suppression (éléments du site)
+    # traite une bbox : sans shift, ajout à la sélection du cadastre ; avec shift,
+    # ajout à la sélection des éléments du site (que le pied de carte peut retirer)
     .handle_rectangle_bbox <- function(xmin, ymin, xmax, ymax, with_shift) {
       # Nettoyage de la forme dessinée — à appeler sur TOUTES les sorties (y
       # compris anticipées : rectangle trop petit, zoom insuffisant, aucune
@@ -2415,7 +2422,8 @@ sites_server <- function(
       }
       
       #' ----------------------------------------------------
-      #' 2. Clic sur une parcelle DU site ou un périmètre manuel (pour la retirer)
+      #' 2. Clic sur une parcelle DU site ou un périmètre manuel (la sélectionne
+      #'    ou la désélectionne ; « 🗑 Retirer du site » agit sur la sélection)
       #' ----------------------------------------------------
       if (click$group %in% c("Parcelles du site", "Périmètres manuels")) {
 
@@ -3304,118 +3312,91 @@ sites_server <- function(
     
     
     
+    # « 🗑 Retirer du site », confirmé. Une transaction, tout ou rien : les liens
+    # d'action et les actions restées sans parcelle (retirer_actions_parcelles,
+    # même règle que le retrait de la continuité et la suppression d'un site),
+    # les liens de contrats, de protection et de source géométrique — clés en
+    # NO ACTION —, le polygone des parcelles dessinées, puis les parcelles. Les
+    # contrats restent, même sans plus aucune parcelle. Un échec laisse la
+    # confirmation ouverte.
     observeEvent(input$confirm_delete_bbox_site, {
       debug_print("observeEvent(input$confirm_delete_bbox_site")
-      removeModal()
-      rows <- a_supprimer_bbox()
-      if (is.null(rows) || nrow(rows) == 0) return(invisible(NULL))
-      
-      sid <- site_id_edition()
-      if (is.null(sid) || is.na(sid)) {
-        showToast("error", "Aucun site", "Aucun site actif.")
-        return(invisible(NULL))
-      }
-      
-      ids_db <- paste(rows$parcelle_db_id, collapse = ",")
-      
-      
-      # 1. On réserve la connexion
-      conn <- pool::poolCheckout(con) 
-      
-      # 2. CRUCIAL : On s'assure qu'elle revient quoi qu'il arrive (même si erreur)
-      on.exit(pool::poolReturn(conn), add = TRUE)
-      
-      # Supprime liens de contrat puis périmètres manuels associés (si type 2), puis les parcelles
-      tryCatch({
-        DBI::dbBegin(conn)
-        
-        # 1) Lien contrats
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.contrats_foncier_parcelles
-          WHERE parcelle_id IN ({ids_db})
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.contrats_agricoles_parcelles
-          WHERE parcelle_id IN ({ids_db})
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.animation_parcelles
-          WHERE parcelle_id IN ({ids_db})
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles_protection
-          WHERE parcelle_id IN ({ids_db})
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles_sources_geom
-          WHERE parcelle_id IN ({ids_db})
-        "))
-        
-        # 2) Périmètres manuels portés par ces entrées (type_parcelle_id = 2)
-        #    On efface d'abord dans pm via jointure sur p.id
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.perimetre_parcellaire_manuel pm
-          USING gestcons.parcelles p
-          WHERE pm.id = p.parcellaire_id
-            AND p.type_parcelle_id = 2
-            AND p.id IN ({ids_db})
-            AND p.site_id = {sid}
-        "))
-        
-        # 3) Les entrées dans gestcons.parcelles
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles
-          WHERE id IN ({ids_db})
-            AND site_id = {sid}
-        "))
-
-        DBI::dbCommit(conn)
-        invalidate_sites_coords_cache()
-        
-        # ⬇️ à ajouter après une modification effective des parcelles du site
-        if (!is.null(contrats_update_trigger)) {
-          contrats_update_trigger(isolate(contrats_update_trigger()) + 1L)
+      if (!isTRUE(can_edit_site())) return()
+      a <- site_retrait_annonce()
+      req(a, a$sid, nrow(a$rows) > 0)
+      sid <- a$sid
+      bilan <- tryCatch(pool::poolWithTransaction(con, function(conn) {
+        # Relues dans la transaction : une parcelle retirée ou basculée en
+        # continuité avant le clic n'est plus visée, ni aucun de ses liens. Si
+        # une autre session en retire une ou la bascule pendant la transaction,
+        # l'un des deux gestes est refusé : ici, la garde du dernier DELETE
+        # annule tout.
+        pids <- DBI::dbGetQuery(conn, log_query(glue::glue("
+          SELECT id FROM gestcons.parcelles_base
+           WHERE site_id = {as.integer(sid)} AND NOT perimetre
+             AND id IN ({.liste_ids_sql(a$rows$parcelle_db_id)})
+        ")))$id
+        act <- retirer_actions_parcelles(conn, pids, docs_root, a$inv)
+        n <- 0L
+        if (length(pids)) {
+          ids <- .liste_ids_sql(pids)
+          for (t in c("gestcons.contrats_foncier_parcelles", "gestcons.contrats_agricoles_parcelles",
+                      "gestcons.parcelles_protection", "gestcons.parcelles_sources_geom")) {
+            tx_execute(conn, glue::glue("DELETE FROM {t} WHERE parcelle_id IN ({ids})"))
+          }
+          # Le polygone avant la parcelle, qui seule dit lequel viser
+          # (`parcellaire_id` est polymorphe, sans clé étrangère). Redondant
+          # avec trg_del_perimetre_manuel ; gardé explicite, comme dans la
+          # Stratégie foncière.
+          tx_execute(conn, glue::glue("
+            DELETE FROM gestcons.perimetre_parcellaire_manuel pm
+             USING gestcons.parcelles_base p
+             WHERE pm.id = p.parcellaire_id AND p.type_parcelle_id = 2 AND p.id IN ({ids})
+          "))
+          n <- tx_execute(conn, glue::glue("
+            DELETE FROM gestcons.parcelles_base
+             WHERE id IN ({ids}) AND site_id = {as.integer(sid)} AND NOT perimetre
+          "))
+          if (n < length(pids)) {
+            stop("des éléments sélectionnés ont changé entre-temps ; annulez, puis recommencez pour voir la situation à jour.",
+                 call. = FALSE)
+          }
         }
-        
-        # MAJ UI
-        a_supprimer_bbox(NULL)
-        clear_site_selection()
-        load_parcelles_sites()
-        load_perimetres_manuels()
-        leafletProxy(mapId = ns("map"), session = session) %>%
-          clearGroup("Parcelle sélectionnée") %>%
-          clearGroup("Polygones")
-        clear_selection_cache(ns("map"), session)
-        session$sendCustomMessage("invalidate-map", list(id = ns("map")))
-        
-        session$sendCustomMessage('clear-polygones', ns("map"))
-        
-        log_action(session, current_user_rv,
-                   "Site : éléments retirés du site (sélection rectangle)")
-        showToast("success", "Supprimées",
-                  glue::glue("🗑 {nrow(rows)} élément(s) retiré(s) du site."))
-        
-      }, error = function(e) {
-        DBI::dbRollback(conn)
-        showToast("error", "Erreur suppression", conditionMessage(e))
+        c(list(n = as.integer(n)), act)
+      }), error = function(e) {
+        showToast("error", "Retrait impossible", paste("Rien n'a été retiré :", conditionMessage(e)))
+        NULL
       })
+      if (is.null(bilan)) return(invisible(NULL))
+      for (chemin in bilan$fichiers) {
+        if (file.exists(chemin)) try(unlink(chemin, force = TRUE), silent = TRUE)
+      }
+      removeModal()
+      site_retrait_annonce(NULL)
+      invalidate_sites_coords_cache()
+      if (!is.null(contrats_update_trigger)) {
+        contrats_update_trigger(isolate(contrats_update_trigger()) + 1L)
+      }
+
+      # MAJ UI
+      clear_site_selection()
+      load_parcelles_sites()
+      load_perimetres_manuels()
+      leafletProxy(mapId = ns("map"), session = session) %>%
+        clearGroup("Parcelle sélectionnée") %>%
+        clearGroup("Polygones")
+      clear_selection_cache(ns("map"), session)
+      session$sendCustomMessage("invalidate-map", list(id = ns("map")))
+      session$sendCustomMessage('clear-polygones', ns("map"))
+
+      log_action(session, current_user_rv,
+                 paste0("Site #", sid, " : ", bilan$n, " élément(s) retiré(s) du site",
+                        bilan_actions_log(bilan)))
+      showToast("success", "Supprimées",
+                paste0(sprintf("🗑 %d élément(s) retiré(s) du site.", bilan$n),
+                       bilan_actions_txt(bilan)))
     })
     
-    #' -------------------------
-    #' (Anciens handlers `delete_parcelle` / `delete_perimetre` supprimés.)
-    #' Code mort et bogué : aucun bouton du namespace `sites` ne les déclenchait
-    #' (le bouton « Supprimer du site » vit dans mod_parcelles.R), et ils
-    #' référençaient des variables inexistantes (`conn`, `parcelle_db_id`),
-    #' ciblaient la mauvaise réactive et n'étaient pas transactionnels.
-    #' La suppression réelle passe par `confirm_delete_single_parcelle_site`
-    #' (parcelle unique) et `confirm_delete_bbox_site` (sélection), tous deux
-    #' transactionnels ci-dessous.
-    #' -------------------------
-
     #' -------------------------
     #' Sélection via propriétaire
     #' -------------------------
@@ -3976,21 +3957,23 @@ sites_server <- function(
       session$sendCustomMessage("invalidate-map", list(id = ns("map")))
     }
 
-    # Les lignes de gestcons.parcelles correspondant à la sélection du site.
-    # Même forme que select_site_features_in_bbox, pour réutiliser le chemin de
-    # suppression existant sans le dupliquer.
-    .site_sel_rows <- function(codes) {
+    # Les lignes de gestcons.parcelles correspondant à la sélection du site :
+    # id, type (1 cadastre, 2 dessin) et code affiché. `strict` : une erreur
+    # de la base remonte, pour être montrée comme telle (site_sel_retirer) ;
+    # sinon (safe_db_query) elle vaut « aucune ligne ».
+    .site_sel_rows <- function(codes, strict = FALSE) {
       sid <- site_id_edition()
       if (is.null(sid) || length(codes) == 0) return(NULL)
       in_vals <- paste(dbQuoteString(con, as.character(codes)), collapse = ",")
-      safe_db_query(con, glue::glue("
+      sql <- glue::glue("
         SELECT p.id AS parcelle_db_id, p.type_parcelle_id,
                COALESCE(c.idpar, p.parcellaire_id::text) AS code_affiche
           FROM gestcons.parcelles p
           LEFT JOIN gestcons.dico_cadastre c ON c.id = p.parcellaire_id
          WHERE p.site_id = {sid} AND NOT p.perimetre
            AND COALESCE(c.idpar, p.parcellaire_id::text) IN ({in_vals})
-      "))
+      ")
+      if (strict) DBI::dbGetQuery(con, log_query(sql)) else safe_db_query(con, sql)
     }
 
     # Toutes les parcelles retenues sont-elles éligibles à la bascule ?
@@ -4017,14 +4000,29 @@ sites_server <- function(
     observeEvent(input$site_sel_vider, { clear_site_selection() })
 
     observeEvent(input$site_sel_retirer, {
-      rows <- .site_sel_rows(site_selection())
-      if (is.null(rows) || nrow(rows) == 0) {
-        showToast("warning", "Rien à retirer", "La sélection est vide.")
+      if (!isTRUE(can_edit_site())) return()
+      sid <- site_id_edition()
+      rows <- tryCatch(.site_sel_rows(site_selection(), strict = TRUE), error = function(e) e)
+      if (inherits(rows, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(rows))
         return(invisible(NULL))
       }
-      # Réutilise le chemin de suppression existant, qui sait déjà purger les
-      # liaisons de contrats, d'actions, de protection et de source géométrique.
-      a_supprimer_bbox(rows)
+      if (is.null(rows) || nrow(rows) == 0) {
+        showToast("warning", "Rien à retirer",
+                  if (length(site_selection()) == 0) "La sélection est vide."
+                  else "Les éléments sélectionnés ne sont plus des parcelles de ce site ; videz la sélection.")
+        return(invisible(NULL))
+      }
+      # Les actions liées à ces parcelles : leurs liens partent avec elles, et
+      # celles qui n'auraient plus aucune parcelle sont supprimées. La
+      # confirmation les nomme ; sans cet inventaire, pas de confirmation.
+      inv <- tryCatch(inventaire_actions_parcelles(con, rows$parcelle_db_id),
+                      error = function(e) e)
+      if (inherits(inv, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(inv))
+        return(invisible(NULL))
+      }
+      site_retrait_annonce(list(sid = sid, rows = rows, inv = inv))
       n_cad <- sum(rows$type_parcelle_id == 1, na.rm = TRUE)
       n_pm  <- sum(rows$type_parcelle_id == 2, na.rm = TRUE)
       details <- character(0)
@@ -4035,7 +4033,9 @@ sites_server <- function(
         quoi = sprintf("<strong>%d</strong> élément(s) du site", nrow(rows)),
         confirm_id = "confirm_delete_bbox_site",
         details = c(paste(details, collapse = " et "),
-                    "Leurs liaisons de contrats et d'actions seront supprimées.")
+                    "Leurs liaisons de contrats seront supprimées."),
+        # L'irréversibilité, la confirmation la dit pour tout le retrait.
+        contenu = ui_actions_retrait(inv, une_parcelle = nrow(rows) == 1, irreversible = FALSE)
       )
     })
 
@@ -4717,11 +4717,6 @@ sites_server <- function(
       selected_site_rv(NULL)
     }
     
-    # R/mod_sites.R (après les autres observeEvent de suppression)
-    
-    #' -------------------------
-    #' Suppression simple d'une parcelle/périmètre du site (via clic)
-    #' -------------------------
     #' Bascule d'une parcelle du site vers la continuité du site conservatoire
     #' -----------------------------------------------------
     #' Sens inverse de la bascule historique (continuité du site conservatoire -> site). La ligne
@@ -4797,117 +4792,6 @@ sites_server <- function(
                 "🎯 La parcelle a été basculée en continuité du site conservatoire ; ses liens de contrat ont été supprimés.")
     })
 
-    observeEvent(input$confirm_delete_single_parcelle_site, {
-      debug_print("observeEvent(input$confirm_delete_single_parcelle_site")
-      removeModal()
-      
-      parcelle_db_id <- parcelle_a_supprimer_site()
-      site_id        <- site_id_edition()
-      req(parcelle_db_id, site_id)
-      
-      # Récupérer les infos nécessaires pour la suppression conditionnelle (périmètre manuel)
-      parcelle_info <- safe_db_query(con, glue::glue("
-        SELECT type_parcelle_id, parcellaire_id 
-        FROM gestcons.parcelles 
-        WHERE id = {parcelle_db_id} AND site_id = {site_id}
-      "))
-      
-      if (nrow(parcelle_info) == 0) {
-        showToast("error", "Erreur", "L'élément n'a pas pu être trouvé pour suppression.")
-        return(invisible(NULL))
-      }
-      
-      type_parcelle <- parcelle_info$type_parcelle_id[1]
-      parcellaire_id <- parcelle_info$parcellaire_id[1]
-      
-      # 1. On réserve la connexion
-      conn <- pool::poolCheckout(con) 
-      
-      # 2. CRUCIAL : On s'assure qu'elle revient quoi qu'il arrive (même si erreur)
-      on.exit(pool::poolReturn(conn), add = TRUE)
-      
-      tryCatch({
-        dbBegin(conn)
-        
-        # 1. Suppression du lien des contrats et du lien des actions
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.contrats_foncier_parcelles
-          WHERE parcelle_id = {parcelle_db_id}
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.contrats_agricoles_parcelles
-          WHERE parcelle_id = {parcelle_db_id}
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.animation_parcelles
-          WHERE parcelle_id = {parcelle_db_id}
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles_protection
-          WHERE parcelle_id = {parcelle_db_id}
-        "))
-        
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles_sources_geom
-          WHERE parcelle_id = {parcelle_db_id}
-        "))
-        
-        # 2. Suppression de la géométrie manuelle si c'est un périmètre manuel (type 2)
-        if (type_parcelle == 2) {
-          tx_execute(conn, glue::glue("
-            DELETE FROM gestcons.perimetre_parcellaire_manuel
-            WHERE id = {parcellaire_id}
-          "))
-        }
-        
-        # 3. Suppression de l'entrée dans gestcons.parcelles
-        tx_execute(conn, glue::glue("
-          DELETE FROM gestcons.parcelles
-          WHERE id = {parcelle_db_id} AND site_id = {site_id}
-        "))
-
-        DBI::dbCommit(conn)
-        invalidate_sites_coords_cache()
-        
-        # ⬇️ à ajouter après une modification effective des parcelles du site
-        if (!is.null(contrats_update_trigger)) {
-          contrats_update_trigger(isolate(contrats_update_trigger()) + 1L)
-        }
-        
-        # MAJ UI
-        parcelle_a_supprimer_site(NULL)
-        clear_site_selection()
-        load_parcelles_sites()       # Rechargement des parcelles du site
-        load_perimetres_manuels()    # Rechargement des périmètres manuels
-        
-        # Mise à jour de la carte
-        leafletProxy(mapId = ns("map"), session = session) %>%
-          clearGroup("Parcelles du site") %>%
-          clearGroup("Périmètres manuels")
-        # Indispensable ici : on redessine juste après. Sans invalidation, si les
-        # données rechargées sont identiques (retrait d'un périmètre manuel, par
-        # exemple), le redessin est court-circuité et la couche reste vide.
-        invalidate_site_layer_hash(ns("map"), session)
-        invalidate_perim_layer_hash(ns("map"), session)
-
-        # Redessiner les couches persistantes
-        draw_parcelles_site(parcelles_site_data(), map_id = ns("map"), session = session, user_roles = user_roles())
-        draw_perimetres_manuels(perimetres_manuelles_data(), map_id = ns("map"), session = session)
-        session$sendCustomMessage("invalidate-map", list(id = ns("map")))
-        
-        log_action(session, current_user_rv, "Site : élément retiré du site")
-        showToast("warning", "Élément retiré", 
-                  "🗑 L'élément a été retiré du site.")
-        
-      }, error = function(e) {
-        DBI::dbRollback(conn)
-        showToast("error", "Erreur de suppression", conditionMessage(e))
-      })
-    })
-    
     #' -------------------------
     #' Observation du trigger de Contrats
     #' -------------------------

@@ -223,16 +223,28 @@ Les acteurs ne sont pas recréés : ils l'ont déjà été à l'ajout en continu
 2. `parcelles_sources_geom` — purge puis pose, en deux ordres dans une transaction. **Jamais en CTE** : l'index d'unicité verrait encore l'ancienne ligne et l'insertion serait avalée.
 3. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — **seule la liaison affichée** est remplacée, les autres ne sont pas touchées.
 
-### Supprimer une parcelle (`delete_parcelle_confirm`)
+### Retirer des parcelles du site (`confirm_delete_bbox_site`)
 
-Confirmation obligatoire, annonçant le nombre de liaisons concernées. En **une
-transaction** :
+Depuis le pied de carte, « 🗑 Retirer du site (N) » (`site_sel_retirer`), sur
+les parcelles du site sélectionnées, cadastrales ou dessinées. Confirmation
+obligatoire, qui fige la sélection : elle compte les éléments, dit que leurs
+liaisons de contrats partent, combien d'actions perdent un lien, et nomme
+celles qui seront supprimées. En **une transaction** :
 
-`contrats_foncier_parcelles`, `contrats_agricoles_parcelles`,
-`animation_parcelles`, `parcelles_protection`, `parcelles_sources_geom`, puis `parcelles` — et
-`perimetre_parcellaire_manuel` si la parcelle était un polygone dessiné.
+1. `animation_parcelles`, puis les actions restées sans aucune parcelle, avec leurs documents — même règle, et même plafond fixé par la confirmation, que pour un secteur : voir **Retirer des parcelles** plus haut.
+2. `contrats_foncier_parcelles`, `contrats_agricoles_parcelles`, `parcelles_protection`, `parcelles_sources_geom`.
+3. `perimetre_parcellaire_manuel` — le polygone des parcelles dessinées.
+4. `parcelles_base`.
 
-Puis : cache des coordonnées invalidé, déclencheur global incrémenté.
+Une parcelle retirée ou basculée en continuité avant le clic est ignorée. Si
+une autre session en retire une ou la bascule pendant le retrait, l'un des
+deux gestes est refusé, sans rien laisser à moitié. Les contrats restent, même
+sans plus aucune parcelle. Un échec laisse la
+confirmation ouverte. Puis, la transaction validée : fichiers des actions
+supprimées effacés du disque, cache des coordonnées invalidé, déclencheur
+global incrémenté.
+
+> Jusqu'à la v3.13, les actions restaient, même sans plus aucune parcelle.
 
 ---
 
@@ -311,11 +323,10 @@ joints.
 
 Une action est aussi supprimée hors de cet onglet, avec ses documents, quand
 elle perd sa dernière parcelle : à la suppression d'un site ou d'un secteur
-(`supprimer_site_complet()`), et au retrait de parcelles d'un secteur ou de la
-continuité d'un site (`retirer_actions_parcelles()`, qui y ajoute le plafond
-fixé par la confirmation). Les deux passent par
-`supprimer_actions_sans_parcelle()`, helpers.R. « 🗑 Retirer du site » ne le
-fait pas : l'action reste, sans parcelle.
+(`supprimer_site_complet()`), et au retrait de parcelles d'un site, de sa
+continuité ou d'un secteur (`retirer_actions_parcelles()`, qui y ajoute le
+plafond fixé par la confirmation). Les deux passent par
+`supprimer_actions_sans_parcelle()`, helpers.R.
 
 ---
 

@@ -1203,7 +1203,9 @@ titre_page <- function(txt) {
 # les appelants puissent y mettre du <strong>. Toute valeur venant d'une saisie
 # doit donc être échappée PAR L'APPELANT (htmltools::htmlEscape). Les cinq
 # appelants le font ; le dernier ne le faisait pas, corrigé le 2026-10-27.
-confirm_suppression <- function(ns, quoi, confirm_id, details = character(0)) {
+# `contenu` : des éléments d'interface (tags, donc échappés), placés après
+# `details` — les actions d'un retrait de parcelles (ui_actions_retrait).
+confirm_suppression <- function(ns, quoi, confirm_id, details = character(0), contenu = NULL) {
   shiny::showModal(shiny::modalDialog(
     title = "Confirmer la suppression",
     easyClose = TRUE,
@@ -1214,6 +1216,7 @@ confirm_suppression <- function(ns, quoi, confirm_id, details = character(0)) {
     ),
     shiny::tags$p(htmltools::HTML(sprintf("Supprimer définitivement %s ?", quoi))),
     lapply(details, function(d) shiny::tags$p(htmltools::HTML(d))),
+    contenu,
     shiny::tags$p(shiny::tags$strong("Cette opération est irréversible."))
   ))
 }
@@ -1322,14 +1325,12 @@ inventaire_suppression_site <- function(db, sid, type_site_id) {
 }
 
 # --- Actions des parcelles qui partent ---------------------------------------
-# Supprimer un site ou un secteur, ou en retirer des parcelles (continuité d'un
-# site, parcelles d'un secteur), suit une même règle pour les actions : les
-# liens d'action des parcelles partent avec elles, et une action qui n'a plus
-# AUCUNE parcelle est supprimée, avec ses documents. Seules comptent les
-# actions qui perdent une parcelle à cette occasion : une action qui n'en
-# avait déjà plus n'est jamais touchée. « 🗑 Retirer du site »
-# (confirm_delete_bbox_site, mod_sites.R) ne suit pas cette règle : ses
-# actions restent, même sans parcelle.
+# Supprimer un site ou un secteur, ou en retirer des parcelles (parcelles d'un
+# site, sa continuité, parcelles d'un secteur), suit une même règle pour les
+# actions : les liens d'action des parcelles partent avec elles, et une action
+# qui n'a plus AUCUNE parcelle est supprimée, avec ses documents. Seules
+# comptent les actions qui perdent une parcelle à cette occasion : une action
+# qui n'en avait déjà plus n'est jamais touchée.
 
 # Parmi les actions `ids`, supprime celles qui n'ont plus aucune parcelle, avec
 # leurs documents et leurs liens d'utilisateurs et d'acteurs, dans la
@@ -1441,7 +1442,9 @@ retirer_actions_parcelles <- function(conn, pids, docs_root, annonce) {
 # Ce que la confirmation d'un retrait dit des actions (`inv` :
 # inventaire_actions_parcelles) : rien si aucune n'est liée aux parcelles ;
 # sinon, que leurs liens partent, et, une à une, les actions supprimées.
-ui_actions_retrait <- function(inv, une_parcelle = FALSE) {
+# `irreversible` : FALSE quand la confirmation dit déjà que toute l'opération
+# l'est (confirm_suppression).
+ui_actions_retrait <- function(inv, une_parcelle = FALSE, irreversible = TRUE) {
   if (is.null(inv) || nrow(inv) == 0) return(NULL)
   sup    <- inv[inv$supprimee %in% TRUE, , drop = FALSE]
   autres <- inv[!inv$supprimee %in% TRUE, , drop = FALSE]
@@ -1476,7 +1479,9 @@ ui_actions_retrait <- function(inv, une_parcelle = FALSE) {
       shiny::tags$p(sprintf("Les actions n° %s gardent leurs autres parcelles.",
                             paste(autres$id, collapse = ", ")))
     },
-    if (nrow(sup) > 0) shiny::tags$p(shiny::tags$strong("Cette suppression est irréversible."))
+    if (nrow(sup) > 0 && irreversible) {
+      shiny::tags$p(shiny::tags$strong("Cette suppression est irréversible."))
+    }
   )
 }
 
