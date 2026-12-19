@@ -17,7 +17,13 @@
 # SÉCURITÉS :
 #   - DRY-RUN par défaut : affiche ce qui serait fait, ne modifie RIEN.
 #     Il faut APPLY=1 (ou APPLY=true) pour exécuter réellement.
-#   - Re-vérifie que le fichier est TOUJOURS absent avant d'agir (sinon ignore).
+#   - Re-vérifie que le fichier est TOUJOURS absent avant d'agir (sinon ignore),
+#     d'après l'url, dans les Docs des DEUX instances : le test et la prod
+#     partagent la base, mais chacun a son dossier Docs/, et une pièce jointe
+#     n'a son fichier que dans celui de l'instance où elle a été déposée.
+#     Refuse de tourner, même en DRY-RUN, si l'un de ces dossiers est
+#     introuvable, illisible ou vide.
+#     Une url hors « docs/ », invérifiable, est ignorée.
 #   - Cible la ligne par (clé + URL exacte) ; en mode APPLY, tout tourne dans
 #     UNE transaction : si une commande touche != 1 ligne -> ROLLBACK complet.
 #
@@ -27,8 +33,11 @@
 #     ONLY_TABLE  : ne garder que cette table
 #     ONLY_ROW_ID : ne garder que cette clé de ligne
 #
-# À EXÉCUTER SUR LE SERVEUR, mêmes variables d'env que TerraCen :
+# À EXÉCUTER SUR LE SERVEUR, depuis le répertoire de l'appli (ou en fixant
+# DOCS_ROOT), mêmes variables d'env que TerraCen :
 #     DB_HOST / DB_NAME / DB_USER / DB_PASSWORD  (DB_PORT optionnel, défaut 5432)
+#     DOCS_ROOT  : dossier Docs/ de l'appli  (défaut : <cwd>/Docs) ; les Docs
+#                  des deux instances se cherchent à côté de son appli
 #
 # Exemples :
 #     # 1) Aperçu (ne modifie rien) :
@@ -63,6 +72,77 @@ DELETE_ROW_TABLES <- c("docs_animations",
 if (!file.exists(BROKEN_CSV)) {
   stop("CSV introuvable : ", BROKEN_CSV,
        "\n(lancer d'abord check_pj_fichiers.R, ou définir BROKEN_CSV)")
+}
+
+## ---- Dossiers Docs où chercher le fichier -----------------------------------
+## Dossiers Docs où chercher le fichier d'une référence : DOCS_ROOT d'abord,
+## puis les Docs des deux instances. Le test et la prod partagent la base, mais
+## pas leurs Docs. Le Docs d'une instance se cherche à côté du chemin donné,
+## liens non résolus (un Docs commun atteint par des liens reste trouvé), puis,
+## s'il n'y existe pas, à côté du chemin réel. Introuvable, illisible ou vide,
+## il est signalé. Même calcul dans check_pj_fichiers.R.
+## Si les instances changent de nom, changer INSTANCES.
+INSTANCES <- c("TerraCEN", "TerraCEN-Test")
+absolu <- function(p) {                      # chemin absolu, liens NON résolus
+  p <- path.expand(p)
+  if (!startsWith(p, "/")) {
+    ## Répertoire courant tel que tapé (PWD), si c'est bien lui : getwd(),
+    ## lui, résout les liens.
+    ici <- Sys.getenv("PWD")
+    if (!startsWith(ici, "/") ||
+        normalizePath(ici, mustWork = FALSE) != normalizePath(getwd(), mustWork = FALSE)) {
+      ici <- getwd()
+    }
+    p <- file.path(ici, p)
+  }
+  p <- gsub("/+", "/", paste0(p, "/"))
+  repeat { q <- gsub("/\\./", "/", p);          if (identical(q, p)) break; p <- q }
+  repeat { q <- sub("/[^/]+/\\.\\./", "/", p); if (identical(q, p)) break; p <- q }
+  sub("(.)/$", "\\1", p)
+}
+a_un_fichier <- function(d) {                # un fichier visible, à toute profondeur ?
+  repeat {                                     # niveau par niveau, sans suivre les
+    e <- list.files(d, full.names = TRUE)      # liens de dossiers (pas de boucle)
+    if (!all(dir.exists(e))) return(TRUE)
+    d <- e[!nzchar(Sys.readlink(e))]
+    if (!length(d)) return(FALSE)
+  }
+}
+etat_docs <- function(d) {
+  if (!dir.exists(d)) return("introuvable")
+  if (file.access(d, 5) != 0) return("illisible")
+  if (!a_un_fichier(d)) return("vide")
+  "ok"
+}
+DOCS_ROOT_DONNE <- Sys.getenv("DOCS_ROOT")
+if (!nzchar(DOCS_ROOT_DONNE)) DOCS_ROOT_DONNE <- "Docs"
+DOCS_ROOT_DONNE <- absolu(DOCS_ROOT_DONNE)
+DOCS_ROOT       <- normalizePath(DOCS_ROOT_DONNE, mustWork = FALSE)
+if (!dir.exists(DOCS_ROOT)) {
+  stop("Dossier Docs introuvable : ", DOCS_ROOT,
+       "\n(définir DOCS_ROOT ou lancer depuis le répertoire de l'appli)")
+}
+if (file.access(DOCS_ROOT, 5) != 0) stop("Dossier Docs illisible : ", DOCS_ROOT)
+PARENTS <- unique(dirname(dirname(c(DOCS_ROOT_DONNE, DOCS_ROOT))))
+docs_instance <- function(inst) {            # chemin et état du Docs d'une instance
+  cand <- file.path(PARENTS, inst, "Docs")
+  etat <- vapply(cand, etat_docs, character(1), USE.NAMES = FALSE)
+  i <- match(TRUE, etat != "introuvable", nomatch = 1L)
+  c(cand[i], etat[i])
+}
+V       <- vapply(INSTANCES, docs_instance, character(2), USE.NAMES = FALSE)
+VOISINS <- V[1, ]
+etats   <- V[2, ]
+DOCS_CONSULTES <- unique(normalizePath(c(DOCS_ROOT, VOISINS[etats == "ok"]),
+                                       mustWork = FALSE))
+DOCS_MANQUANTS <- sprintf("%s (%s)", VOISINS[etats != "ok"], etats[etats != "ok"])
+if (length(DOCS_MANQUANTS)) {
+  stop("Docs d'instance introuvable, illisible ou vide : ",
+       paste(DOCS_MANQUANTS, collapse = ", "),
+       "\n  Une pièce jointe déposée depuis cette instance paraîtrait absente :",
+       " rien n'est fait, même en DRY-RUN.",
+       "\n  (À lancer sur le serveur, où les deux Docs existent ;",
+       " un Docs vide est peut-être à restaurer.)", call. = FALSE)
 }
 
 ## ---- Connexion --------------------------------------------------------------
@@ -111,6 +191,7 @@ if (nzchar(ONLY_ROW_ID)) df <- df[df$row_id == ONLY_ROW_ID, , drop = FALSE]
 
 cat(sprintf("Mode : %s\n", if (APPLY) "APPLY (modifications réelles)" else "DRY-RUN (aucune modification)"))
 cat(sprintf("Base : %s@%s\n", Sys.getenv("DB_NAME"), Sys.getenv("DB_HOST")))
+cat(sprintf("Dossiers Docs consultés : %s\n", paste(DOCS_CONSULTES, collapse = ", ")))
 cat(sprintf("Références cassées à traiter (CSV filtré) : %d\n\n", nrow(df)))
 if (nrow(df) == 0) { cat("Rien à faire.\n"); quit(save = "no") }
 
@@ -121,9 +202,19 @@ for (i in seq_len(nrow(df))) {
   tbl <- df$table[i]; col <- df$column[i]
   rid <- df$row_id[i]; url <- df$url[i]; fp <- df$full_path[i]
 
-  # Sécurité 1 : le fichier est-il réellement toujours absent ?
-  if (nzchar(fp) && file.exists(fp)) {
-    cat(sprintf("  IGNORÉ  %s#%s : le fichier existe (%s)\n", tbl, rid, fp)); skipped <- skipped + 1L; next
+  # Sécurité 1 : le fichier est-il réellement toujours absent, de TOUS les
+  # dossiers Docs consultés ? On repart de l'url (la valeur en base), pas
+  # seulement du chemin noté dans le CSV.
+  u <- gsub("\\\\", "/", url)
+  if (is.na(u) || !grepl("^/?docs/", u)) {
+    cat(sprintf("  IGNORÉ  %s#%s : url hors docs/, absence invérifiable (%s)\n", tbl, rid, url))
+    skipped <- skipped + 1L; next
+  }
+  ou <- file.path(DOCS_CONSULTES, sub("^/?docs/", "", u))
+  if (!is.na(fp) && nzchar(fp)) ou <- c(ou, fp)
+  trouve <- ou[file.exists(ou)]
+  if (length(trouve)) {
+    cat(sprintf("  IGNORÉ  %s#%s : le fichier existe (%s)\n", tbl, rid, trouve[1])); skipped <- skipped + 1L; next
   }
   # Sécurité 2 : clé de ligne identifiable ?
   idcol <- id_col_for(tbl)

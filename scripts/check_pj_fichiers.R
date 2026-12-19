@@ -10,16 +10,26 @@
 #                            ligne de la base (candidats à la suppression).
 #                            Site déduit du nom de dossier (animation_/contrat_).
 #   2. Références CASSÉES   : lignes de la base pointant vers un fichier
-#                            ABSENT du disque (lien "🔗 ouvrir" mort).
+#                            ABSENT de tous les dossiers Docs consultés
+#                            (lien "🔗 ouvrir" mort).
 #                            Site résolu par jointure depuis la base.
+#
+# DEUX DOSSIERS Docs : le test et la prod partagent la base, mais chacun a son
+# propre dossier Docs/. Une pièce jointe n'a son fichier que dans celui de
+# l'instance où elle a été déposée. Une référence n'est donc CASSÉE que si son
+# fichier manque dans les Docs des deux instances. Le script consulte
+# DOCS_ROOT et les Docs des instances voisines de son appli (…/TerraCEN/Docs
+# et …/TerraCEN-Test/Docs). Si l'un d'eux est introuvable, illisible ou vide,
+# il prévient : des références peuvent alors paraître cassées à tort.
+# Les ORPHELINS ne concernent que le dossier analysé, DOCS_ROOT.
 #
 # Le script est en LECTURE SEULE : il ne supprime ni ne modifie rien.
 #
-# À EXÉCUTER SUR LE SERVEUR (accès simultané à la base ET au dossier Docs/),
+# À EXÉCUTER SUR LE SERVEUR (accès simultané à la base ET aux dossiers Docs/),
 # depuis le répertoire de l'appli (ou en fixant DOCS_ROOT), avec les mêmes
 # variables d'environnement que TerraCen :
 #     DB_HOST / DB_NAME / DB_USER / DB_PASSWORD  (DB_PORT optionnel, défaut 5432)
-#     DOCS_ROOT  : chemin du dossier Docs/  (défaut : <cwd>/Docs)
+#     DOCS_ROOT  : dossier Docs/ analysé  (défaut : <cwd>/Docs)
 #     OUT_DIR    : dossier de sortie des CSV (défaut : répertoire courant)
 #
 # Exemple :
@@ -35,16 +45,82 @@ suppressPackageStartupMessages({
 `%||%` <- function(a, b) if (is.null(a) || length(a) == 0 || is.na(a)) b else a
 
 ## ---- Paramètres -------------------------------------------------------------
-DOCS_ROOT <- normalizePath(Sys.getenv("DOCS_ROOT", file.path(getwd(), "Docs")),
-                           mustWork = FALSE)
 OUT_DIR   <- Sys.getenv("OUT_DIR", ".")
 SCHEMA    <- "gestcons"
 
+## Dossiers Docs où chercher le fichier d'une référence : DOCS_ROOT d'abord,
+## puis les Docs des deux instances. Le test et la prod partagent la base, mais
+## pas leurs Docs. Le Docs d'une instance se cherche à côté du chemin donné,
+## liens non résolus (un Docs commun atteint par des liens reste trouvé), puis,
+## s'il n'y existe pas, à côté du chemin réel. Introuvable, illisible ou vide,
+## il est signalé. Même calcul dans delete_pj_reference_cassee.R.
+## Si les instances changent de nom, changer INSTANCES.
+INSTANCES <- c("TerraCEN", "TerraCEN-Test")
+absolu <- function(p) {                      # chemin absolu, liens NON résolus
+  p <- path.expand(p)
+  if (!startsWith(p, "/")) {
+    ## Répertoire courant tel que tapé (PWD), si c'est bien lui : getwd(),
+    ## lui, résout les liens.
+    ici <- Sys.getenv("PWD")
+    if (!startsWith(ici, "/") ||
+        normalizePath(ici, mustWork = FALSE) != normalizePath(getwd(), mustWork = FALSE)) {
+      ici <- getwd()
+    }
+    p <- file.path(ici, p)
+  }
+  p <- gsub("/+", "/", paste0(p, "/"))
+  repeat { q <- gsub("/\\./", "/", p);          if (identical(q, p)) break; p <- q }
+  repeat { q <- sub("/[^/]+/\\.\\./", "/", p); if (identical(q, p)) break; p <- q }
+  sub("(.)/$", "\\1", p)
+}
+a_un_fichier <- function(d) {                # un fichier visible, à toute profondeur ?
+  repeat {                                     # niveau par niveau, sans suivre les
+    e <- list.files(d, full.names = TRUE)      # liens de dossiers (pas de boucle)
+    if (!all(dir.exists(e))) return(TRUE)
+    d <- e[!nzchar(Sys.readlink(e))]
+    if (!length(d)) return(FALSE)
+  }
+}
+etat_docs <- function(d) {
+  if (!dir.exists(d)) return("introuvable")
+  if (file.access(d, 5) != 0) return("illisible")
+  if (!a_un_fichier(d)) return("vide")
+  "ok"
+}
+DOCS_ROOT_DONNE <- Sys.getenv("DOCS_ROOT")
+if (!nzchar(DOCS_ROOT_DONNE)) DOCS_ROOT_DONNE <- "Docs"
+DOCS_ROOT_DONNE <- absolu(DOCS_ROOT_DONNE)
+DOCS_ROOT       <- normalizePath(DOCS_ROOT_DONNE, mustWork = FALSE)
 if (!dir.exists(DOCS_ROOT)) {
   stop("Dossier Docs introuvable : ", DOCS_ROOT,
        "\n(définir DOCS_ROOT ou lancer depuis le répertoire de l'appli)")
 }
+if (file.access(DOCS_ROOT, 5) != 0) stop("Dossier Docs illisible : ", DOCS_ROOT)
+PARENTS <- unique(dirname(dirname(c(DOCS_ROOT_DONNE, DOCS_ROOT))))
+docs_instance <- function(inst) {            # chemin et état du Docs d'une instance
+  cand <- file.path(PARENTS, inst, "Docs")
+  etat <- vapply(cand, etat_docs, character(1), USE.NAMES = FALSE)
+  i <- match(TRUE, etat != "introuvable", nomatch = 1L)
+  c(cand[i], etat[i])
+}
+V       <- vapply(INSTANCES, docs_instance, character(2), USE.NAMES = FALSE)
+VOISINS <- V[1, ]
+etats   <- V[2, ]
+DOCS_CONSULTES <- unique(normalizePath(c(DOCS_ROOT, VOISINS[etats == "ok"]),
+                                       mustWork = FALSE))
+DOCS_MANQUANTS <- sprintf("%s (%s)", VOISINS[etats != "ok"], etats[etats != "ok"])
+
 message("Dossier Docs analysé : ", DOCS_ROOT)
+message("Dossiers Docs consultés pour les références : ",
+        paste(DOCS_CONSULTES, collapse = ", "))
+if (length(DOCS_MANQUANTS)) {
+  message("ATTENTION : Docs d'instance introuvable, illisible ou vide : ",
+          paste(DOCS_MANQUANTS, collapse = ", "),
+          "\n  Une pièce jointe déposée depuis cette instance peut figurer à tort",
+          " parmi les CASSÉES.",
+          "\n  (À lancer sur le serveur, où les deux Docs existent ;",
+          " un Docs vide est peut-être à restaurer.)")
+}
 
 ## ---- Connexion (mêmes variables d'env que TerraCen) -------------------------
 need    <- c("DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD")
@@ -199,7 +275,13 @@ if (is.null(refs)) refs <- data.frame(table = character(), column = character(),
 
 refs$rel_path  <- norm_rel(refs$url)
 refs$full_path <- file.path(DOCS_ROOT, refs$rel_path)
-refs$existe    <- file.exists(refs$full_path)
+## Présence du fichier dans chaque dossier consulté (1re colonne : DOCS_ROOT).
+## Une référence n'est cassée que si son fichier n'est NULLE PART.
+present <- matrix(vapply(DOCS_CONSULTES,
+                         function(d) file.exists(file.path(d, refs$rel_path)),
+                         logical(nrow(refs)), USE.NAMES = FALSE),
+                  nrow = nrow(refs), ncol = length(DOCS_CONSULTES))
+refs$existe <- rowSums(present) > 0
 
 referenced <- unique(refs$rel_path)          # ensemble des fichiers attendus
 
@@ -237,9 +319,20 @@ cat("\n=======================================================================\n
 cat(sprintf("Fichiers sur le disque .............. %d\n", length(disk)))
 cat(sprintf("Références de fichiers en base ...... %d (fichiers distincts : %d)\n",
             nrow(refs), length(referenced)))
+hors <- refs$existe & !present[, 1]
+if (any(hors)) {
+  ou <- vapply(seq_along(DOCS_CONSULTES)[-1], function(j)
+          sprintf("%s : %d", DOCS_CONSULTES[j], sum(hors & present[, j])), character(1))
+  cat(sprintf("  dont fichier absent de DOCS_ROOT ... %d (présent dans %s)\n",
+              sum(hors), paste(ou, collapse = ", ")))
+}
 cat("-----------------------------------------------------------------------\n")
 cat(sprintf("ORPHELINS  (disque, non référencés) . %d   -> %s\n", nrow(orphans), f_orphans))
-cat(sprintf("CASSÉES    (base -> fichier absent) . %d   -> %s\n", nrow(broken),  f_broken))
+cat(sprintf("CASSÉES    (fichier absent partout) . %d   -> %s\n", nrow(broken),  f_broken))
+if (length(DOCS_MANQUANTS)) {
+  cat(sprintf("  ATTENTION : %s : des CASSÉES peuvent être fausses (voir en tête).\n",
+              paste(DOCS_MANQUANTS, collapse = ", ")))
+}
 cat("=======================================================================\n\n")
 
 show_head <- function(df, n = 20L, cols = names(df)) {
