@@ -5,6 +5,55 @@ Toutes les modifications notables sont consignées ici.
 Le format est inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et le projet adhère à un schéma [SemVer light](CONTRIBUTING.md#versioning-et-releases) (`MAJEUR.MINEUR[.PATCH]`).
 
+## [3.13] — 2026-12-19
+
+Toutes les actions tiennent dans une seule table, et trois domaines s'ajoutent
+à Foncière et Agricole : Partenariat, Veille-surveillance site et Travaux de
+restauration.
+
+**Migration : `scripts/migration_fusion_animations.sql`**, déjà passée le
+2026-12-19 (la base est partagée). Neuf vues de compatibilité, aux anciens
+noms des tables, laissent la v3.12 lire et écrire comme avant. Une fois la
+production passée en 3.13, `scripts/migration_fusion_animations_nettoyage.sql`
+les supprime.
+
+### Ajouté
+- **Trois domaines d'action** : Partenariat, Veille-surveillance site et
+  Travaux de restauration. Le domaine se choisit à la création d'une action
+  et se change ensuite dans sa fiche.
+- **Un retour arrière de la fusion**, essayé sur une copie de la base :
+  `scripts/migration_fusion_animations_retour_preparation.sql` puis
+  `scripts/migration_fusion_animations_retour.sql`, marche à suivre dans
+  l'en-tête de ce dernier.
+
+### Modifié
+- **Une seule table pour les actions de tous les domaines**,
+  `gestcons.animations`, avec le domaine en colonne, ses liens
+  (`animation_parcelles`, `animation_utilisateurs`, `animation_acteurs`) et
+  ses documents (`docs_animations`). Les actions et les documents gardent
+  leur numéro. Les fichiers ne bougent pas : les anciens documents agricoles
+  restent dans `Docs/animation_A_<n°>`, et tout nouveau document va dans
+  `Docs/animation_F_<n°>`, quel que soit le domaine.
+- **Une action agricole a, comme les autres, le champ « Utilisateurs (CEN)
+  impliqués »**.
+- **Analyses** : les deux vues des actions comptent aussi les actions
+  agricoles et gagnent une colonne « domaine ».
+
+### Corrigé
+- **« Enregistrer » dans la fiche d'une action recharge le tableau sous la
+  carte**, où la date et les utilisateurs modifiés restaient périmés.
+
+### Scripts de maintenance
+- `check_orphan_files.R` s'arrête si une requête échoue, au lieu de prendre
+  des fichiers pour orphelins.
+- `check_pj_fichiers.R` et `delete_pj_reference_cassee.R` cherchent le
+  fichier d'une pièce jointe dans les `Docs` des deux instances : lancés
+  depuis le test, ils prenaient pour cassées les pièces jointes déposées
+  depuis la production.
+- `delete_pj_reference_cassee.R` refuse un filtre `ONLY_…` mal écrit ou
+  vide, affiche le filtre appliqué, et exige `TOUT=1` pour traiter tout le
+  CSV avec `APPLY=1`.
+
 ## [3.12] — 2026-11-22
 
 Première version du dépôt public. Un administrateur peut supprimer un site,
