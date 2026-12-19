@@ -32,6 +32,11 @@
 # Filtres optionnels pour ne traiter QU'UNE référence :
 #     ONLY_TABLE  : ne garder que cette table
 #     ONLY_ROW_ID : ne garder que cette clé de ligne
+#   Le filtre appliqué s'affiche en tête. Une autre variable ONLY_… (faute de
+#   frappe) ou un filtre posé vide arrête le script : sinon, TOUT le CSV
+#   serait traité. Sous sudo, poser les variables DANS la commande lancée
+#   (sudo -u shiny -H bash -c '… ONLY_ROW_ID=42 APPLY=1 Rscript …') : posées
+#   devant sudo, elles sont effacées sans erreur (vérifié sur le serveur).
 #
 # À EXÉCUTER SUR LE SERVEUR, depuis le répertoire de l'appli (ou en fixant
 # DOCS_ROOT), mêmes variables d'env que TerraCen :
@@ -62,6 +67,21 @@ APPLY       <- tolower(Sys.getenv("APPLY", "0")) %in% c("1", "true", "yes", "oui
 ONLY_TABLE  <- Sys.getenv("ONLY_TABLE", "")
 ONLY_ROW_ID <- Sys.getenv("ONLY_ROW_ID", "")
 SCHEMA      <- "gestcons"
+
+## Une variable ONLY_… mal orthographiée (ONLY_ROWID…) ou un filtre posé vide
+## ne filtrerait rien : c'est TOUT le CSV qui serait traité. On refuse.
+FILTRES   <- c("ONLY_TABLE", "ONLY_ROW_ID")
+env       <- Sys.getenv()
+inconnues <- setdiff(grep("^only", names(env), ignore.case = TRUE, value = TRUE), FILTRES)
+if (length(inconnues)) {
+  stop("Variable de filtre inconnue : ", paste(inconnues, collapse = ", "),
+       " (filtres reconnus : ", paste(FILTRES, collapse = ", "), ")", call. = FALSE)
+}
+vides <- intersect(FILTRES, names(env)[env == ""])
+if (length(vides)) {
+  stop("Filtre posé mais vide : ", paste(vides, collapse = ", "),
+       " (lui donner une valeur, ou le retirer pour traiter tout le CSV)", call. = FALSE)
+}
 
 ## Tables où la ligne entière représente la PJ -> on SUPPRIME la ligne.
 ## (Toute table hors de cette liste -> on met seulement la colonne URL à NULL.)
@@ -186,12 +206,21 @@ if (!all(req %in% names(df))) {
   stop("Colonnes attendues manquantes dans le CSV : ",
        paste(setdiff(req, names(df)), collapse = ", "))
 }
-if (nzchar(ONLY_TABLE))  df <- df[df$table  == ONLY_TABLE, , drop = FALSE]
-if (nzchar(ONLY_ROW_ID)) df <- df[df$row_id == ONLY_ROW_ID, , drop = FALSE]
+n_csv <- nrow(df)
+if (nzchar(ONLY_TABLE))  df <- df[df$table  %in% ONLY_TABLE, , drop = FALSE]
+if (nzchar(ONLY_ROW_ID)) df <- df[df$row_id %in% ONLY_ROW_ID, , drop = FALSE]
+actifs <- FILTRES[nzchar(Sys.getenv(FILTRES))]
+FILTRE <- if (length(actifs)) {
+  sprintf("%s (%d ligne(s) sur %d dans le CSV)",
+          paste0(actifs, "=", Sys.getenv(actifs), collapse = ", "), nrow(df), n_csv)
+} else {
+  sprintf("aucun : tout le CSV (%d ligne(s))", n_csv)
+}
 
 cat(sprintf("Mode : %s\n", if (APPLY) "APPLY (modifications réelles)" else "DRY-RUN (aucune modification)"))
 cat(sprintf("Base : %s@%s\n", Sys.getenv("DB_NAME"), Sys.getenv("DB_HOST")))
 cat(sprintf("Dossiers Docs consultés : %s\n", paste(DOCS_CONSULTES, collapse = ", ")))
+cat(sprintf("Filtre : %s\n", FILTRE))
 cat(sprintf("Références cassées à traiter (CSV filtré) : %d\n\n", nrow(df)))
 if (nrow(df) == 0) { cat("Rien à faire.\n"); quit(save = "no") }
 
