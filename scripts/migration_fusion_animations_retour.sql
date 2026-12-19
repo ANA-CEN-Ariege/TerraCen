@@ -45,16 +45,28 @@
 --   2. Code : remettre la v3.12 partout où tourne le code fusionné.
 --      - Sur main (Mac, /Users/claude/Developpements/TerraCen), sans réécrire
 --        l'historique, puisque le test fait git pull --ff-only :
+--          git log --oneline --reverse 41be99a..HEAD -- scripts/check_orphan_files.R \
+--            scripts/check_pj_fichiers.R scripts/delete_pj_reference_cassee.R \
+--            scripts/check_missing_docs.R      # à noter : voir le cherry-pick
 --          git checkout v3.12 -- R app.R EFFETS-DES-ACTIONS.md scripts/delete_site.sql \
 --            scripts/analyse_role_lecture.sql scripts/check_missing_docs.R \
 --            scripts/check_orphan_files.R scripts/check_pj_fichiers.R \
 --            scripts/delete_pj_reference_cassee.R
 --          git diff v3.12 --stat -- R app.R          # doit être vide
 --          git commit -m "Retour au code v3.12 (fusion des actions annulée)" && git push
+--          git cherry-pick 8c8259d abf8316 && git push
 --        Ce qui a changé depuis la v3.12 dans ces fichiers repart avec : le
 --        reporter ensuite, s'il faut le garder. Les scripts de maintenance en
 --        font partie : ceux de la fusion, face aux anciennes tables, prendraient
---        toutes les pièces jointes d'actions pour des orphelines.
+--        toutes les pièces jointes d'actions pour des orphelines. Leurs
+--        correctifs de sûreté, eux, n'ont rien à voir avec la fusion : le
+--        cherry-pick les reporte aussitôt, avant le déploiement. Au 2026-12-19,
+--        ce sont 8c8259d (check_orphan_files.R s'arrête si une requête échoue)
+--        et abf8316 (une pièce jointe n'est cassée que si son fichier manque
+--        dans les Docs des deux instances), qui s'appliquent proprement sur la
+--        v3.12 (essayé). Si le git log du début en montre d'autres, les ajouter
+--        au cherry-pick, du plus ancien au plus récent, sauf ceux qui
+--        supposent les nouvelles tables.
 --      - Test (serveur 10.0.1.6) :
 --          sudo -u shiny -H bash -c '/srv/shiny-server/TerraCEN-Test/deploy.sh'
 --      - Production, si elle a reçu une version avec la fusion : un tag publié
