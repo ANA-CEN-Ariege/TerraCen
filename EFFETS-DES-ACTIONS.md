@@ -231,11 +231,45 @@ Les acteurs ne sont pas recréés : ils l'ont déjà été à l'ajout en continu
 Les liens d'action, la source géométrique et les lignes de zonage suivent la
 parcelle en continuité ; ils partent à son retrait de la continuité.
 
-### Modifier une parcelle (`update_parcelle`)
+### Modifier des parcelles du site (`pu_maj_parcelle`, `pu_maj_perimetre`, `apply_bulk_update`)
 
-1. `parcelles` — les attributs de la fiche.
-2. `parcelles_sources_geom` — purge puis pose, en deux ordres dans une transaction. **Jamais en CTE** : l'index d'unicité verrait encore l'ancienne ligne et l'insertion serait avalée.
+Depuis le pied de carte, « ✏️ Modifier les infos (N) » (`site_sel_modifier`),
+sur les éléments du site sélectionnés — tous cadastraux, ou tous dessinés : la
+sélection est d'une seule nature. Elle est relue au clic ; une erreur de la
+base est dite comme telle (« Vérification impossible »), et non plus prise pour
+une sélection sans parcelle.
+
+**Un seul élément** — sa fiche, pré-remplie, qui ne s'ouvre que si tout a pu
+être lu : parcelle cadastrale (`pu_maj_parcelle`), ou périmètre dessiné
+(`pu_maj_perimetre` : échelle de numérisation, source géométrique et contrats).
+En **une transaction** :
+
+1. `parcelles` — les attributs de la fiche, si l'élément est encore du site : retiré ou basculé en continuité depuis l'ouverture de la fiche, rien n'est écrit. La ligne reste verrouillée jusqu'à la fin de la transaction.
+2. `parcelles_sources_geom` — purge puis pose, en deux ordres. **Jamais en CTE** : l'index d'unicité verrait encore l'ancienne ligne et l'insertion serait avalée.
 3. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — **seule la liaison affichée** est remplacée, les autres ne sont pas touchées.
+
+Un échec laisse la fiche ouverte et dit que rien n'a été enregistré. Puis, la
+transaction validée : sélection vidée, déclencheur global incrémenté.
+
+> Jusqu'à la v3.13, trois écritures séparées : l'échec de la première était
+> annoncé comme un succès, celui des suivantes laissait la première écrite, et
+> une parcelle basculée en continuité entre-temps recevait quand même sa source
+> et son contrat.
+
+**Plusieurs parcelles cadastrales** — l'édition en masse ; un champ laissé sur
+« — ne pas modifier — » est ignoré. Plusieurs périmètres dessinés n'ouvrent
+aucun formulaire : ils se modifient un par un. « Appliquer » relit la
+sélection — une erreur de la base, ou plus aucune parcelle cadastrale du site,
+est dite, formulaire ouvert —, puis, en **une transaction**
+(`parcelles_bulk_apply`, dans `helpers.R`) :
+
+1. `parcelles` — les champs choisis.
+2. `parcelles_sources_geom` — purge puis pose, pour tout le lot.
+3. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — les liaisons vers un contrat **actif** sont retirées, puis le contrat choisi est posé ; « ❌ Retirer tout contrat » s'arrête au retrait. Les liaisons vers un contrat en élaboration, suspendu, terminé ou résilié restent.
+
+Un échec de l'écriture annule tout et le dit, mais ferme le formulaire :
+l'indicateur d'attente l'a remplacé. Puis, la transaction validée : sélection
+vidée, déclencheur global incrémenté.
 
 ### Retirer des parcelles du site (`confirm_delete_bbox_site`)
 

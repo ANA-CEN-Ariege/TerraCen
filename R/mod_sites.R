@@ -3959,8 +3959,9 @@ sites_server <- function(
 
     # Les lignes de gestcons.parcelles correspondant à la sélection du site :
     # id, type (1 cadastre, 2 dessin) et code affiché. `strict` : une erreur
-    # de la base remonte, pour être montrée comme telle (site_sel_retirer) ;
-    # sinon (safe_db_query) elle vaut « aucune ligne ».
+    # de la base remonte, pour être montrée comme telle (site_sel_retirer,
+    # site_sel_modifier, apply_bulk_update) ; sinon (safe_db_query) elle vaut
+    # « aucune ligne ».
     .site_sel_rows <- function(codes, strict = FALSE) {
       sid <- site_id_edition()
       if (is.null(sid) || length(codes) == 0) return(NULL)
@@ -4073,6 +4074,9 @@ sites_server <- function(
     # ni propriétaire ni surface cadastrale.
     parcelle_edit_id   <- reactiveVal(NULL)
     parcelle_edit_type <- reactiveVal(NULL)   # 1 = cadastre, 2 = manuel
+    # Le site de la fiche, retenu à son ouverture : l'enregistrement vérifie
+    # que l'élément en est encore (.pu_enregistrer).
+    parcelle_edit_site <- reactiveVal(NULL)
     # Chaque sélecteur de contrat n'affiche QUE la première liaison, alors
     # qu'une parcelle peut en porter plusieurs. On retient laquelle était à
     # l'écran pour ne remplacer que celle-là (cf. mod_contrats, même règle).
@@ -4082,39 +4086,50 @@ sites_server <- function(
     .form_parcelle_unique <- function(row) {
       pid  <- as.integer(row$parcelle_db_id[1])
       type <- as.integer(row$type_parcelle_id[1])
+      sid  <- site_id_edition()
 
-      infos <- safe_db_query(con, glue::glue_sql("
-        SELECT p.bnd_id, p.pour_part_id, p.source_surf_parc_id,
-               p.echelle_numerisation_id, p.domaine_public_id,
-               p.proprietaire_id, p.zpf_id, p.chasse_id,
-               COALESCE((SELECT g.source_geom_id
-                           FROM gestcons.parcelles_sources_geom g
-                          WHERE g.parcelle_id = p.id
-                          ORDER BY g.source_geom_id LIMIT 1),
-                        {SOURCE_GEOM_MANUELLE}) AS source_geom_id
-          FROM gestcons.parcelles p
-         WHERE p.id = {pid}", .con = con))
-      if (is.null(infos) || !nrow(infos)) {
+      # Tout est lu, ou la fiche ne s'ouvre pas. Une lecture en échec valait
+      # une liste vide, et la fiche s'ouvrait quand même : avec la liste des
+      # contrats vide, l'enregistrement retirait le contrat affiché.
+      lire <- function(sql) DBI::dbGetQuery(con, log_query(sql))
+      lu <- tryCatch(list(
+        infos = lire(glue::glue_sql("
+          SELECT p.bnd_id, p.pour_part_id, p.source_surf_parc_id,
+                 p.echelle_numerisation_id, p.domaine_public_id,
+                 p.proprietaire_id, p.zpf_id, p.chasse_id,
+                 COALESCE((SELECT g.source_geom_id
+                             FROM gestcons.parcelles_sources_geom g
+                            WHERE g.parcelle_id = p.id
+                            ORDER BY g.source_geom_id LIMIT 1),
+                          {SOURCE_GEOM_MANUELLE}) AS source_geom_id
+            FROM gestcons.parcelles p
+           WHERE p.id = {pid} AND p.site_id = {sid}", .con = con)),
+        # `dico_source_geom_parcelle`, et non `dico_source_geom` : cette table
+        # n'existe pas. La requête échouait en silence depuis le 2026-10-26 et
+        # la liste sortait vide — le champ ne pouvait plus être modifié.
+        dico_source_geom = lire("SELECT id, libelle FROM gestcons.dico_source_geom_parcelle ORDER BY libelle"),
+        cf = lire("SELECT id, nom FROM gestcons.contrats_fonciers ORDER BY nom"),
+        ca = lire("SELECT id, nom FROM gestcons.contrats_agricoles ORDER BY nom"),
+        lien_f = lire(glue::glue_sql(
+          "SELECT contrat_id FROM gestcons.contrats_foncier_parcelles WHERE parcelle_id = {pid}", .con = con)),
+        lien_a = lire(glue::glue_sql(
+          "SELECT contrat_agri_id FROM gestcons.contrats_agricoles_parcelles WHERE parcelle_id = {pid}", .con = con))
+      ), error = function(e) e)
+      if (inherits(lu, "error")) {
+        showToast("error", "Fiche impossible à ouvrir", conditionMessage(lu))
+        return(invisible(NULL))
+      }
+      infos <- lu$infos; dico_source_geom <- lu$dico_source_geom
+      cf <- lu$cf; ca <- lu$ca; lien_f <- lu$lien_f; lien_a <- lu$lien_a
+      if (!nrow(infos)) {
         showToast("error", "Parcelle introuvable", "Elle a peut-être été retirée du site.")
         return(invisible(NULL))
       }
 
-      # `dico_source_geom_parcelle`, et non `dico_source_geom` : cette table
-      # n'existe pas. La requête échouait en silence depuis le 2026-10-26 et
-      # la liste sortait vide — le champ ne pouvait plus être modifié.
-      dico_source_geom <- safe_db_query(con,
-        "SELECT id, libelle FROM gestcons.dico_source_geom_parcelle ORDER BY libelle")
-      cf <- safe_db_query(con, "SELECT id, nom FROM gestcons.contrats_fonciers ORDER BY nom")
-      ca <- safe_db_query(con, "SELECT id, nom FROM gestcons.contrats_agricoles ORDER BY nom")
-      lien_f <- safe_db_query(con, glue::glue_sql(
-        "SELECT contrat_id FROM gestcons.contrats_foncier_parcelles WHERE parcelle_id = {pid}", .con = con))
-      lien_a <- safe_db_query(con, glue::glue_sql(
-        "SELECT contrat_agri_id FROM gestcons.contrats_agricoles_parcelles WHERE parcelle_id = {pid}", .con = con))
-
       f_actuel <- if (!is.null(lien_f) && nrow(lien_f) && !is.na(lien_f$contrat_id[1])) as.integer(lien_f$contrat_id[1]) else NA_integer_
       a_actuel <- if (!is.null(lien_a) && nrow(lien_a) && !is.na(lien_a$contrat_agri_id[1])) as.integer(lien_a$contrat_agri_id[1]) else NA_integer_
 
-      parcelle_edit_id(pid); parcelle_edit_type(type)
+      parcelle_edit_id(pid); parcelle_edit_type(type); parcelle_edit_site(sid)
       contrat_f_rendu(f_actuel); contrat_a_rendu(a_actuel)
 
       sel_contrats <- tagList(
@@ -4175,30 +4190,26 @@ sites_server <- function(
     }
 
     # Source géométrique : une parcelle n'en porte qu'une. Purge puis pose en
-    # DEUX ordres dans une même transaction, et non en un seul via CTE :
-    # l'index d'unicité verrait encore l'ancienne ligne au moment de
-    # l'insertion, et le ON CONFLICT avalerait l'insertion en silence.
-    .pu_source_geom <- function(pid) {
+    # DEUX ordres, et non en un seul via CTE : l'index d'unicité verrait
+    # encore l'ancienne ligne au moment de l'insertion, et le ON CONFLICT
+    # avalerait l'insertion en silence. `conn` : la transaction de
+    # .pu_enregistrer.
+    .pu_source_geom <- function(conn, pid) {
       src <- suppressWarnings(as.integer(input$pu_source_geom_id))
-      if (is.na(src)) return(TRUE)
-      tryCatch({
-        pool::poolWithTransaction(con, function(conn) {
-          tx_execute(conn, glue::glue_sql(
-            "DELETE FROM gestcons.parcelles_sources_geom WHERE parcelle_id = {pid}", .con = conn))
-          tx_execute(conn, glue::glue_sql(
-            "INSERT INTO gestcons.parcelles_sources_geom (parcelle_id, source_geom_id)
-             VALUES ({pid}, {src})", .con = conn))
-        })
-        TRUE
-      }, error = function(e) {
-        showToast("error", "Source géométrique non enregistrée", conditionMessage(e)); FALSE
-      })
+      if (length(src) != 1 || is.na(src)) return(invisible(NULL))
+      tx_execute(conn, glue::glue_sql(
+        "DELETE FROM gestcons.parcelles_sources_geom WHERE parcelle_id = {pid}", .con = conn))
+      tx_execute(conn, glue::glue_sql(
+        "INSERT INTO gestcons.parcelles_sources_geom (parcelle_id, source_geom_id)
+         VALUES ({pid}, {src})", .con = conn))
+      invisible(NULL)
     }
 
     # Contrats : on ne remplace QUE la liaison affichée. L'ancien code posait
     # un UPDATE sur parcelle_id seul, qui écrasait toutes les liaisons d'un
     # coup et violait la clé primaire sur les parcelles multi-contrat.
-    .pu_contrats <- function(pid) {
+    # `conn` : la transaction de .pu_enregistrer.
+    .pu_contrats <- function(conn, pid) {
       .num_ou_na <- function(x) {
         if (is.null(x) || identical(x, " ") || !nzchar(trimws(as.character(x)))) NA_integer_
         else suppressWarnings(as.integer(x))
@@ -4206,25 +4217,18 @@ sites_server <- function(
       f_nouveau <- .num_ou_na(input$pu_contrat_id)
       a_nouveau <- .num_ou_na(input$pu_contrat_agri_id)
       f_ancien  <- contrat_f_rendu(); a_ancien <- contrat_a_rendu()
-      if (identical(f_nouveau, f_ancien) && identical(a_nouveau, a_ancien)) return(TRUE)
-      tryCatch({
-        pool::poolWithTransaction(con, function(conn) {
-          .remplacer <- function(tbl, col, ancien, nouveau) {
-            if (identical(ancien, nouveau)) return(invisible(NULL))
-            if (!is.na(ancien)) tx_execute(conn, glue("
-              DELETE FROM gestcons.{tbl} WHERE parcelle_id = {pid} AND {col} = {ancien}"))
-            if (!is.na(nouveau)) tx_execute(conn, glue("
-              INSERT INTO gestcons.{tbl} ({col}, parcelle_id)
-              VALUES ({nouveau}, {pid}) ON CONFLICT DO NOTHING"))
-            invisible(NULL)
-          }
-          .remplacer("contrats_foncier_parcelles",   "contrat_id",      f_ancien, f_nouveau)
-          .remplacer("contrats_agricoles_parcelles", "contrat_agri_id", a_ancien, a_nouveau)
-        })
-        TRUE
-      }, error = function(e) {
-        showToast("error", "Contrats non enregistrés", conditionMessage(e)); FALSE
-      })
+      .remplacer <- function(tbl, col, ancien, nouveau) {
+        if (identical(ancien, nouveau)) return(invisible(NULL))
+        if (!is.na(ancien)) tx_execute(conn, glue("
+          DELETE FROM gestcons.{tbl} WHERE parcelle_id = {pid} AND {col} = {ancien}"))
+        if (!is.na(nouveau)) tx_execute(conn, glue("
+          INSERT INTO gestcons.{tbl} ({col}, parcelle_id)
+          VALUES ({nouveau}, {pid}) ON CONFLICT DO NOTHING"))
+        invisible(NULL)
+      }
+      .remplacer("contrats_foncier_parcelles",   "contrat_id",      f_ancien, f_nouveau)
+      .remplacer("contrats_agricoles_parcelles", "contrat_agri_id", a_ancien, a_nouveau)
+      invisible(NULL)
     }
 
     .pu_apres_enregistrement <- function(quoi) {
@@ -4240,10 +4244,38 @@ sites_server <- function(
       log_action(session, current_user_rv, paste("Sites :", quoi))
     }
 
+    # Enregistrement de la fiche : une transaction, tout ou rien — attributs
+    # (`maj`, qui renvoie le nombre de lignes mises à jour), source
+    # géométrique, contrats. L'élément doit être encore du site de la fiche :
+    # retiré ou basculé en continuité depuis son ouverture, rien n'est écrit.
+    # La vue gestcons.parcelles ne montre que les éléments du site (NOT
+    # perimetre), et la mise à jour verrouille la ligne jusqu'à la fin. Un
+    # échec laisse la fiche ouverte. Avant, trois écritures séparées : l'échec
+    # de la première était annoncé comme un succès, celui des suivantes
+    # laissait la première écrite, et une parcelle basculée entre-temps
+    # recevait quand même source et contrat.
+    .pu_enregistrer <- function(quoi, maj) {
+      pid <- parcelle_edit_id(); sid <- parcelle_edit_site()
+      req(!is.null(pid), !is.null(sid))
+      ok <- tryCatch(pool::poolWithTransaction(con, function(conn) {
+        if (maj(conn, pid, sid) < 1) {
+          stop("cet élément n'est plus du site (retiré, ou basculé en continuité, depuis l'ouverture de la fiche).",
+               call. = FALSE)
+        }
+        .pu_source_geom(conn, pid)
+        .pu_contrats(conn, pid)
+        TRUE
+      }), error = function(e) {
+        showToast("error", "Enregistrement impossible", paste("Rien n'a été enregistré :", conditionMessage(e)))
+        FALSE
+      })
+      if (isTRUE(ok)) .pu_apres_enregistrement(quoi)
+      invisible(NULL)
+    }
+
     observeEvent(input$pu_maj_parcelle, {
-      pid <- parcelle_edit_id(); req(!is.null(pid))
-      user_db_val <- user_to_db()
-      ok <- safe_db_execute(con, glue::glue_sql("
+      u <- user_to_db()
+      .pu_enregistrer("Parcelle mise à jour", function(conn, pid, sid) tx_execute(conn, glue::glue_sql("
         UPDATE gestcons.parcelles
         SET bnd_id = {ifelse(isTRUE(input$pu_bnd_id), 1L, 0L)},
             pour_part_id = {ifelse(isTRUE(input$pu_pour_part_id), 1L, 0L)},
@@ -4253,39 +4285,42 @@ sites_server <- function(
             proprietaire_id = {as.integer(input$pu_proprietaire_id)},
             zpf_id = {ifelse(isTRUE(input$pu_zpf_id), 1L, 0L)},
             chasse_id = {as.integer(input$pu_chasse_id)},
-            modifie_par = {user_db_val},
+            modifie_par = {u},
             date_modification = NOW()
-        WHERE id = {pid}", .con = con))
-      if (!isTRUE(.pu_source_geom(pid))) return(invisible(NULL))
-      if (!isTRUE(.pu_contrats(pid)))    return(invisible(NULL))
-      .pu_apres_enregistrement("Parcelle mise à jour")
+        WHERE id = {pid} AND site_id = {sid}", .con = conn)))
     })
 
     observeEvent(input$pu_maj_perimetre, {
-      pid <- parcelle_edit_id(); req(!is.null(pid))
-      user_db_val <- user_to_db()
-      safe_db_execute(con, glue::glue_sql("
+      u <- user_to_db()
+      .pu_enregistrer("Périmètre manuel mis à jour", function(conn, pid, sid) tx_execute(conn, glue::glue_sql("
         UPDATE gestcons.parcelles
         SET echelle_numerisation_id = {as.integer(input$pu_echelle_numerisation_id)},
-            modifie_par = {user_db_val},
+            modifie_par = {u},
             date_modification = NOW()
-        WHERE id = {pid}", .con = con))
-      if (!isTRUE(.pu_source_geom(pid))) return(invisible(NULL))
-      if (!isTRUE(.pu_contrats(pid)))    return(invisible(NULL))
-      .pu_apres_enregistrement("Périmètre manuel mis à jour")
+        WHERE id = {pid} AND site_id = {sid}", .con = conn)))
     })
 
     observeEvent(input$site_sel_modifier, {
-      rows <- .site_sel_rows(site_selection())
+      rows <- tryCatch(.site_sel_rows(site_selection(), strict = TRUE), error = function(e) e)
+      if (inherits(rows, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(rows))
+        return(invisible(NULL))
+      }
+      if (is.null(rows) || nrow(rows) == 0) {
+        showToast("warning", "Rien à modifier",
+                  if (length(site_selection()) == 0) "La sélection est vide."
+                  else "Les éléments sélectionnés ne sont plus des parcelles de ce site ; videz la sélection.")
+        return(invisible(NULL))
+      }
 
       # Une seule parcelle retenue : son formulaire, pré-rempli — y compris
       # pour un périmètre manuel, que l'édition en masse ne sait pas traiter.
-      if (!is.null(rows) && nrow(rows) == 1) {
+      if (nrow(rows) == 1) {
         return(.form_parcelle_unique(rows))
       }
 
-      cad  <- if (is.null(rows)) NULL else rows[rows$type_parcelle_id == 1, , drop = FALSE]
-      if (is.null(cad) || nrow(cad) == 0) {
+      cad <- rows[rows$type_parcelle_id == 1, , drop = FALSE]
+      if (nrow(cad) == 0) {
         showToast("warning", "Aucune parcelle cadastrale",
                   "La sélection ne contient que des périmètres manuels, qui ne se modifient pas par ce formulaire.")
         return(invisible(NULL))
@@ -4303,14 +4338,27 @@ sites_server <- function(
     })
 
     observeEvent(input$apply_bulk_update, {
+      # La sélection relue au clic, dont on ne garde que les parcelles
+      # cadastrales encore du site. Une erreur de la base, ou plus aucune
+      # parcelle, se dit, formulaire ouvert ; avant, le formulaire se fermait
+      # sans un mot. AVANT l'indicateur d'attente : il remplace la modale du
+      # formulaire, et son retrait la referme (cf. create_contrat_save dans
+      # mod_contrats). Un échec de l'écriture, après, ferme donc le formulaire.
+      rows <- tryCatch(.site_sel_rows(site_selection(), strict = TRUE), error = function(e) e)
+      if (inherits(rows, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(rows))
+        return(invisible(NULL))
+      }
+      ids_db <- if (is.null(rows)) integer(0) else as.integer(rows$parcelle_db_id[rows$type_parcelle_id == 1])
+      if (length(ids_db) == 0) {
+        showToast("warning", "Rien à modifier",
+                  "Les éléments sélectionnés ne sont plus des parcelles cadastrales de ce site ; videz la sélection.")
+        return(invisible(NULL))
+      }
+
       shinybusy::show_modal_spinner(spin = "circle", color = COULEUR_SPINNER,
                                     text = "Mise à jour en cours...")
       on.exit(shinybusy::remove_modal_spinner(), add = TRUE)
-
-      rows <- .site_sel_rows(site_selection())
-      if (is.null(rows) || nrow(rows) == 0) return(invisible(NULL))
-      ids_db <- as.integer(rows$parcelle_db_id[rows$type_parcelle_id == 1])
-      if (length(ids_db) == 0) return(invisible(NULL))
 
       ok <- parcelles_bulk_apply(con, ids_db, input, user_to_db())
       if (!isTRUE(ok)) return(invisible(NULL))
