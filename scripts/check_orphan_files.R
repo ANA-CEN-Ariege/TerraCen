@@ -14,6 +14,9 @@
 #   Rscript scripts/check_orphan_files.R /chemin/app  # docs_root = /chemin/app/Docs
 #   Rscript scripts/check_orphan_files.R . --delete   # SUPPRIME réellement les orphelins
 #
+# Si une requête de références échoue, le script s'arrête (code 1) sans rien
+# lister ni supprimer.
+#
 # Identifiants DB : DB_NAME, DB_HOST, DB_USER, DB_PASSWORD (port 5432, ssl require)
 # ---------------------------------------------------------------------------
 
@@ -54,7 +57,14 @@ to_rel <- function(url) {
 }
 referenced <- character(0)
 for (q in ref_queries) {
-  rows <- tryCatch(dbGetQuery(con, q)$u, error = function(e) character(0))
+  # Une requête en échec (table renommée, droits, connexion…) ne doit jamais
+  # passer pour « aucune référence » : tous les fichiers de cette table
+  # paraîtraient orphelins, et --delete les effacerait. Arrêt, avant toute
+  # liste et toute suppression.
+  rows <- tryCatch(dbGetQuery(con, q)$u, error = function(e) {
+    stop(sprintf("requête en échec, rien n'est listé ni supprimé :\n  %s\n  %s",
+                 q, conditionMessage(e)), call. = FALSE)
+  })
   rows <- rows[!is.na(rows) & nzchar(rows) & !grepl("^https?://", rows, ignore.case = TRUE)]
   referenced <- c(referenced, to_rel(rows))
 }
