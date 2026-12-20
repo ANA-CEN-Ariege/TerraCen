@@ -810,9 +810,8 @@ echapper_sauf <- function(df, cols_html) {
 }
 
 # --- Édition en masse de parcelles : formulaire -----------------------------
-# Partagé par l'onglet Parcelles et l'onglet Sites. Les champs sont nommés
-# bulk_* dans les deux modules ; chacun garde son propre espace de noms, donc
-# les deux formulaires coexistent sans se marcher dessus.
+# Utilisé par l'onglet Sites ; l'onglet Parcelles, qui le partageait, n'existe
+# plus. Les champs sont nommés bulk_*.
 #
 # Les quatre dictionnaires sont REÇUS en paramètre : ce sont des arguments des
 # modules appelants, pas des globales — supposer l'inverse faisait échouer le
@@ -884,16 +883,17 @@ parcelles_bulk_fields <- function(ns, con, dico_cen, dico_source_surf_parc,
 }
 
 # --- Édition en masse de parcelles : écriture ------------------------------
-# Partagée par l'onglet Parcelles et l'onglet Sites, qui proposent le même
-# formulaire sur leurs sélections respectives.
+# Appelée par l'onglet Sites (apply_bulk_update), sur sa sélection relue au
+# clic ; l'onglet Parcelles, qui la partageait, n'existe plus.
 #
-# `ids_db` sont des identifiants de gestcons.parcelles déjà résolus : la façon
-# de les obtenir diffère d'un onglet à l'autre, pas ce qu'on en fait. `input`
-# est celui du module appelant ; les champs sont nommés bulk_* dans les deux,
-# puisqu'ils viennent de la même fabrique d'interface.
+# `ids_db` : les parcelles cadastrales retenues (identifiants de
+# gestcons.parcelles), qui doivent être encore du site `site_id` ; `codes` :
+# leurs codes affichés (idpar), dans le même ordre, pour nommer celles qu'un
+# refus écarte. `input` est celui du module appelant : les champs bulk_* de
+# parcelles_bulk_fields.
 #
 # Renvoie TRUE si la transaction a été validée.
-parcelles_bulk_apply <- function(con, ids_db, input, user_db_val) {
+parcelles_bulk_apply <- function(con, ids_db, input, user_db_val, site_id, codes) {
     setv <- c()
     add_set <- function(sql_piece) if (nzchar(sql_piece)) setv <<- c(setv, sql_piece)
     
@@ -917,22 +917,97 @@ parcelles_bulk_apply <- function(con, ids_db, input, user_db_val) {
     dbBegin(conn)
     ok <- FALSE
     tryCatch({
+      ids_sql <- paste(as.integer(ids_db), collapse = ",")
+
+      # 0) Les parcelles d'abord : verrouillées jusqu'à la fin de la
+      # transaction, si elles sont encore du site ; sinon, rien n'est écrit, et
+      # le refus les nomme (cinq au plus). Relues au clic, mais sans verrou,
+      # elles pouvaient être retirées du site, ou basculées en continuité,
+      # depuis l'autre instance — ou être en train de l'être : l'édition
+      # écrivait quand même, après avoir attendu la fin de ce geste, ou sans
+      # même l'attendre. Elle posait sa source et son contrat sur une parcelle
+      # passée en continuité — le contrat contre la règle du modèle, et c'est
+      # lui qui faisait ensuite refuser le retrait de cette parcelle de la
+      # continuité. Une parcelle retirée faisait échouer l'écriture d'un
+      # contrat sur une clé étrangère, avec le message brut de PostgreSQL ;
+      # sans contrat, elle était ignorée, et comptée quand même dans
+      # « N parcelle(s) mise(s) à jour ».
+      #
+      # FOR NO KEY UPDATE : le verrou que prend la mise à jour des champs, pris
+      # d'emblée et pour tout le lot, même quand seul un contrat change.
+      # Jusqu'à la fin de la transaction, personne ne peut plus modifier,
+      # basculer ni retirer ces parcelles. Une écriture déjà engagée sur l'une
+      # d'elles — bascule, retrait, fiche, enregistrement des parcelles d'un
+      # contrat (save_links, mod_contrats.R), autre édition en masse — est
+      # attendue, sans limite de durée (l'instance, un seul processus R, est
+      # figée pendant l'attente) ; si elle l'a retirée ou basculée, l'édition
+      # est refusée. Deux éditions en masse des mêmes parcelles passent ainsi
+      # l'une après l'autre, la seconde voyant les liaisons posées par la
+      # première. Ce verrou ne bloque pas les lignes qui s'y rattachent (lien
+      # d'action…).
+      #
+      # L'ordre des id évite l'interblocage avec la bascule, save_links et une
+      # autre édition en masse, qui verrouillent dans le même ordre — sauf,
+      # cas rare, face à save_links pour des parcelles que sa fenêtre
+      # désélectionne (deux au moins, portant son contrat actif) : il en
+      # retire les liaisons sans les verrouiller, dans un ordre qui peut
+      # différer de celui de l'édition. « Retirer du site » et la suppression
+      # du site, qui retirent des liaisons avant de toucher la parcelle,
+      # peuvent aussi s'interbloquer avec elle. Pour tous, il faut qu'ils la
+      # croisent au même instant, depuis l'autre instance : PostgreSQL annule
+      # alors l'un des deux, sans rien laisser à moitié.
+      #
+      # Face à la bascule de la v3.13 (celle de la prod jusqu'à la prochaine
+      # release), qui retire les liaisons avant de toucher la parcelle, ce
+      # verrou ne suffit pas : si elle n'a encore retiré que les liaisons, ou
+      # démarre pendant l'édition, elle peut passer en continuité une parcelle
+      # à laquelle l'édition vient de poser un contrat, sans erreur — ou
+      # s'interbloquer avec elle. L'édition en masse de la v3.13 ne verrouille
+      # ses parcelles qu'au fil de ses écritures, dans un autre ordre : elle
+      # peut aussi s'interbloquer avec celle-ci. Quand elle ne change que le
+      # contrat ou la source, elle ne prend même sur elles qu'un verrou de clé,
+      # compatible avec celui-ci, comme l'enregistrement des parcelles d'un
+      # contrat de la v3.13 : rien ne sérialise alors ces écritures et
+      # celle-ci, chacune peut ne pas voir les liaisons que l'autre pose, et
+      # une parcelle peut finir avec deux contrats actifs du même type, ou
+      # deux sources.
+      tenues <- DBI::dbGetQuery(conn, log_query(glue("
+        SELECT id FROM gestcons.parcelles_base
+         WHERE id IN ({ids_sql}) AND site_id = {as.integer(site_id)} AND NOT perimetre
+         ORDER BY id
+           FOR NO KEY UPDATE
+      ")))
+      perimees <- setdiff(ids_db, tenues$id)
+      if (length(perimees) > 0) {
+        # Le formulaire, rouvert, relit la sélection, qui n'est pas vidée ;
+        # sans plus aucune parcelle du site, il ne s'ouvre pas.
+        consigne <- if (length(perimees) < length(unique(ids_db))) {
+          "Rouvrez « Modifier les infos » : seules celles encore du site y seront reprises."
+        } else {
+          "Videz la sélection."
+        }
+        noms <- sort(unique(codes[ids_db %in% perimees]))
+        noms <- paste0(paste(utils::head(noms, 5), collapse = ", "), if (length(noms) > 5) ", …" else "")
+        stop(sprintf(paste("%d parcelle(s) sur %d ne sont plus des parcelles du site (retirées, ou",
+                           "basculées en continuité, pendant l'enregistrement) : %s. %s"),
+                     length(perimees), length(unique(ids_db)), noms, consigne), call. = FALSE)
+      }
+
       if (length(setv) > 0) {
         safe_db_execute(conn, glue("
           UPDATE gestcons.parcelles
           SET {paste(setv, collapse = ', ')},
               modifie_par = {dbQuoteLiteral(conn, user_db_val)},
               date_modification = NOW()
-          WHERE id IN ({paste(ids_db, collapse = ',')})
+          WHERE id IN ({ids_sql})
         "))
       }
-      
+
       # Source géométrique : liaison, donc hors du SET ci-dessus. Purge puis
       # pose pour tout le lot, dans la même transaction (cf. la perte
       # silencieuse constatée avec la forme en CTE).
       if (!is.null(input$bulk_source_geom_id) && nzchar(input$bulk_source_geom_id)) {
         src_geom <- as.integer(input$bulk_source_geom_id)
-        ids_sql  <- paste(ids_db, collapse = ",")
         safe_db_execute(conn, glue("
           DELETE FROM gestcons.parcelles_sources_geom
           WHERE parcelle_id IN ({ids_sql})
@@ -959,8 +1034,7 @@ parcelles_bulk_apply <- function(con, ids_db, input, user_db_val) {
       # clé primaire. L'erreur étant avalée, le changement ne s'écrivait pas
       # et l'application annonçait un succès. Même défaut que celui corrigé
       # sur la fiche d'une parcelle.
-      ids_sql    <- paste(ids_db, collapse = ",")
-      values_sql <- paste(sprintf("(%d)", ids_db), collapse = ",")
+      values_sql <- paste(sprintf("(%d)", as.integer(ids_db)), collapse = ",")
 
       .bulk_contrat <- function(choix, tbl, tbl_contrat, col) {
         if (is.null(choix) || !nzchar(choix)) return(invisible(NULL))
@@ -994,7 +1068,18 @@ parcelles_bulk_apply <- function(con, ids_db, input, user_db_val) {
       ok <- TRUE
     }, error = function(e) {
       dbRollback(conn)
-      showToast("error", "Erreur SQL", paste("Impossible de mettre à jour :", e$message))
+      msg <- conditionMessage(e)
+      # L'interblocage décrit à l'étape 0, quand c'est cette édition que
+      # PostgreSQL annule. RPostgres ne transmet que le texte de l'erreur, en
+      # anglais sur ce serveur (lc_messages = C.UTF-8) ; dans une autre langue,
+      # le message brut s'affiche.
+      msg <- if (grepl("deadlock detected", msg, fixed = TRUE)) {
+        paste("Une autre modification de ces parcelles avait lieu au même instant :",
+              "rien n'a été modifié. Réessayez.")
+      } else {
+        paste("Rien n'a été modifié :", msg)
+      }
+      showToast("error", "Modification impossible", msg)
     })
   ok
 }

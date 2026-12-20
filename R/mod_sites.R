@@ -4069,11 +4069,10 @@ sites_server <- function(
       ))
     })
 
-    # Édition en masse des parcelles du site. Même formulaire et même écriture
-    # que l'onglet Parcelles — fabriques partagées de helpers.R —, appliqués
-    # ici à la sélection de cet onglet. Les périmètres manuels en sont exclus,
-    # comme dans l'onglet Parcelles : le formulaire ne décrit que des parcelles
-    # cadastrales.
+    # Édition en masse des parcelles du site : formulaire et écriture dans
+    # helpers.R (parcelles_bulk_fields, parcelles_bulk_apply), appliqués ici à
+    # la sélection de cet onglet. Les périmètres manuels en sont exclus : le
+    # formulaire ne décrit que des parcelles cadastrales.
     # --- Modifier UNE parcelle : le formulaire d'avant, pré-rempli ---------
     #
     # Avec plusieurs parcelles retenues, le formulaire d'édition en masse est
@@ -4349,7 +4348,8 @@ sites_server <- function(
 
     observeEvent(input$apply_bulk_update, {
       # La sélection relue au clic, dont on ne garde que les parcelles
-      # cadastrales encore du site. Une erreur de la base, ou plus aucune
+      # cadastrales encore du site ; l'écriture les verrouille, puis les
+      # revérifie (parcelles_bulk_apply). Une erreur de la base, ou plus aucune
       # parcelle, se dit, formulaire ouvert ; avant, le formulaire se fermait
       # sans un mot. AVANT l'indicateur d'attente : il remplace la modale du
       # formulaire, et son retrait la referme (cf. create_contrat_save dans
@@ -4359,7 +4359,8 @@ sites_server <- function(
         showToast("error", "Vérification impossible", conditionMessage(rows))
         return(invisible(NULL))
       }
-      ids_db <- if (is.null(rows)) integer(0) else as.integer(rows$parcelle_db_id[rows$type_parcelle_id == 1])
+      cad <- if (is.null(rows)) NULL else rows[rows$type_parcelle_id == 1, , drop = FALSE]
+      ids_db <- if (is.null(cad)) integer(0) else as.integer(cad$parcelle_db_id)
       if (length(ids_db) == 0) {
         showToast("warning", "Rien à modifier",
                   "Les éléments sélectionnés ne sont plus des parcelles cadastrales de ce site ; videz la sélection.")
@@ -4370,7 +4371,8 @@ sites_server <- function(
                                     text = "Mise à jour en cours...")
       on.exit(shinybusy::remove_modal_spinner(), add = TRUE)
 
-      ok <- parcelles_bulk_apply(con, ids_db, input, user_to_db())
+      ok <- parcelles_bulk_apply(con, ids_db, input, user_to_db(),
+                                 site_id = site_id_edition(), codes = as.character(cad$code_affiche))
       if (!isTRUE(ok)) return(invisible(NULL))
 
       removeModal()
@@ -4811,10 +4813,12 @@ sites_server <- function(
           # écrit. Une écriture déjà engagée sur l'une d'elles — la fiche
           # « Modifier les infos » d'un élément, qui verrouille la parcelle
           # dès son premier ordre, save_links (mod_contrats.R), qui verrouille
-          # en partage les parcelles qu'il retient, ou une liaison déjà
-          # insérée — est attendue, et ce qu'elle a posé part avec les autres
-          # liaisons ; une fiche, ou un save_links qui retient l'une d'elles,
-          # lancés pendant la bascule l'attendent, puis sont refusés. Avant,
+          # en partage les parcelles qu'il retient, l'édition en masse
+          # (parcelles_bulk_apply, helpers.R), qui verrouille d'abord les
+          # siennes, ou une liaison déjà insérée — est attendue, et ce qu'elle
+          # a posé part avec les autres liaisons ; une fiche, un save_links ou
+          # une édition en masse qui retient l'une d'elles, lancés pendant la
+          # bascule, l'attendent, puis sont refusés. Avant,
           # les liaisons partaient AVANT le verrou : une fiche enregistrée
           # entre-temps pouvait poser un contrat sur une parcelle qui
           # finissait en continuité. L'ordre des id évite l'interblocage de
@@ -4827,29 +4831,29 @@ sites_server <- function(
           # Deux limites restent, à lever dans les autres gestes. (1) Ceux qui
           # retirent des liaisons de ces parcelles AVANT de toucher la parcelle
           # prennent les verrous dans l'ordre inverse : « Retirer du site », la
-          # suppression du site, l'édition en masse quand la parcelle porte une
-          # liaison vers un contrat ACTIF (elle ne retire que celles-là), et,
-          # depuis une instance restée en v3.13, la bascule, save_links et la
-          # fiche. D'autres prennent les verrous de plusieurs de ces parcelles,
-          # ou de leurs liaisons, dans un autre ordre que celui des id :
-          # l'édition en masse (UPDATE des parcelles, puis insertion des
-          # liaisons dans l'ordre de la sélection), l'insertion de lignes
-          # rattachées à plusieurs parcelles (création d'une action…), et
-          # save_links (mod_contrats.R), qui retire sans les verrouiller les
-          # liaisons des parcelles que sa fenêtre désélectionne (cas rare, deux
-          # au moins). S'ils croisent la bascule au même instant, depuis
-          # l'autre instance, PostgreSQL peut annuler l'un des deux
-          # (interblocage), sans rien laisser à moitié — sauf la fiche de la
-          # v3.13, qui écrit hors transaction ses attributs et sa source.
-          # (2) L'édition en masse ne revérifie
-          # pas la parcelle, pas plus que l'ajout de parcelles au site
-          # (valider_contrat_global, pour une parcelle devenue du site entre
-          # la sélection et l'enregistrement), ni la fiche et save_links d'une
-          # instance restée en v3.13 : s'ils n'ont fait qu'attendre la
-          # bascule, ils posent ensuite leur contrat sur une parcelle passée
-          # en continuité. L'invariant ci-dessus n'est donc pas garanti face
-          # à eux. save_links, depuis, verrouille d'abord les parcelles qu'il
-          # retient, dans le même ordre, et les revérifie.
+          # suppression du site, et, depuis une instance restée en v3.13, la
+          # bascule, save_links, la fiche et l'édition en masse (quand la
+          # parcelle porte une liaison vers un contrat ACTIF : elle ne retire
+          # que celles-là). D'autres prennent les verrous de plusieurs de ces
+          # parcelles, ou de leurs liaisons, dans un autre ordre que celui des
+          # id : l'insertion de lignes rattachées à plusieurs parcelles
+          # (création d'une action…), save_links (mod_contrats.R), qui retire
+          # sans les verrouiller les liaisons des parcelles que sa fenêtre
+          # désélectionne (cas rare, deux au moins), et l'édition en masse de
+          # la v3.13 (UPDATE des parcelles, puis insertion des liaisons dans
+          # l'ordre de la sélection). S'ils croisent la bascule au même
+          # instant, depuis l'autre instance, PostgreSQL peut annuler l'un des
+          # deux (interblocage), sans rien laisser à moitié — sauf la fiche de
+          # la v3.13, qui écrit hors transaction ses attributs et sa source.
+          # (2) L'ajout de parcelles au site (valider_contrat_global, pour une
+          # parcelle devenue du site entre la sélection et l'enregistrement)
+          # ne revérifie pas la parcelle, pas plus que la fiche, save_links et
+          # l'édition en masse d'une instance restée en v3.13 : s'ils n'ont
+          # fait qu'attendre la bascule, ils posent ensuite leur contrat sur
+          # une parcelle passée en continuité. L'invariant ci-dessus n'est donc
+          # pas garanti face à eux. save_links et l'édition en masse, depuis,
+          # verrouillent d'abord les parcelles qu'ils retiennent, dans le même
+          # ordre, et les revérifient.
           tenues <- DBI::dbGetQuery(conn, log_query(glue::glue_sql("
             SELECT id FROM gestcons.parcelles_base
              WHERE id IN ({pid*}) AND site_id = {sid} AND NOT perimetre

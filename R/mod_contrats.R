@@ -2742,17 +2742,18 @@
             # l'enregistrement est alors refusé. Ce verrou ne bloque ni les
             # lignes qui s'y rattachent (lien d'action, autre liaison), ni un
             # autre enregistrement des mêmes parcelles. L'ordre des id évite
-            # l'interblocage avec la bascule, qui verrouille dans le même ordre
-            # — sauf, cas rare, pour des parcelles que la fenêtre désélectionne
-            # (deux au moins) : l'étape 1 retire leurs liaisons sans les
-            # verrouiller, dans un ordre qui peut différer de celui de la
-            # bascule. Les gestes qui retirent des liaisons avant de toucher la
-            # parcelle (« Retirer du site », suppression du site), ou qui
-            # modifient plusieurs parcelles dans un autre ordre (édition en
-            # masse), entre autres, peuvent aussi s'interbloquer avec cet
-            # enregistrement s'ils le croisent au même instant, depuis l'autre
-            # instance : PostgreSQL annule alors l'un des deux, sans rien
-            # laisser à moitié.
+            # l'interblocage avec la bascule et l'édition en masse
+            # (parcelles_bulk_apply, helpers.R), qui verrouillent dans le même
+            # ordre, d'un verrou incompatible avec celui-ci (sur une parcelle
+            # commune, l'un attend l'autre) — sauf, cas rare, pour des parcelles
+            # que la fenêtre désélectionne (deux au moins) : l'étape 1 retire
+            # leurs liaisons sans les verrouiller, dans un ordre qui peut
+            # différer de celui de la bascule, ou de l'édition en masse si ce
+            # contrat est actif. Les gestes qui retirent des liaisons avant de
+            # toucher la parcelle (« Retirer du site », suppression du site),
+            # entre autres, peuvent aussi s'interbloquer avec cet enregistrement
+            # s'ils le croisent au même instant, depuis l'autre instance :
+            # PostgreSQL annule alors l'un des deux, sans rien laisser à moitié.
             #
             # Face à la bascule de la v3.13 (celle de la prod jusqu'à la
             # prochaine release), qui retire les liaisons avant de toucher la
@@ -2761,7 +2762,15 @@
             # l'enregistrement ; mais si elle n'a encore retiré que les
             # liaisons, ou démarre pendant l'enregistrement, elle peut passer
             # en continuité une parcelle à laquelle il vient de poser le
-            # contrat, sans erreur — ou s'interbloquer avec lui.
+            # contrat, sans erreur — ou s'interbloquer avec lui. L'édition en
+            # masse de la v3.13 ne verrouille ses parcelles qu'au fil de ses
+            # écritures, dans un autre ordre : elle peut aussi s'interbloquer
+            # avec cet enregistrement. Quand elle ne change aucun attribut,
+            # elle ne prend même sur elles qu'un verrou de clé, compatible avec
+            # celui-ci : les deux écritures peuvent alors se croiser sans se
+            # voir. (Cet enregistrement ne revérifie pas, de toute façon, les
+            # autres contrats actifs de ses parcelles : la règle « un contrat
+            # actif par type » n'est gardée qu'au clic, cf. .cf_codes_bloques.)
             if (length(ids) > 0) {
               tenues <- DBI::dbGetQuery(conn, log_query(glue::glue("
                 SELECT id FROM gestcons.parcelles_base

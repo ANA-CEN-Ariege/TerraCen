@@ -259,7 +259,7 @@ de la base est dite comme telle (« Vérification impossible »), au lieu de ne
 rien faire. Confirmation obligatoire, qui fige le site et les parcelles. En
 **une transaction** :
 
-1. `parcelles_base` — les parcelles sont verrouillées jusqu'à la fin, si elles sont encore du site : une seule retirée ou déjà basculée depuis l'ouverture de la confirmation, et rien n'est écrit ; le message invite à annuler, puis à recommencer. Une écriture déjà engagée sur l'une d'elles est attendue : la fiche « Modifier les infos » d'un élément, l'enregistrement des parcelles d'un contrat, ou l'insertion d'une ligne qui s'y rattache (liaison de contrat, lien d'action…).
+1. `parcelles_base` — les parcelles sont verrouillées jusqu'à la fin, si elles sont encore du site : une seule retirée ou déjà basculée depuis l'ouverture de la confirmation, et rien n'est écrit ; le message invite à annuler, puis à recommencer. Une écriture déjà engagée sur l'une d'elles est attendue : la fiche « Modifier les infos » d'un élément, l'enregistrement des parcelles d'un contrat, l'édition en masse, ou l'insertion d'une ligne qui s'y rattache (liaison de contrat, lien d'action…).
 2. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — **les liaisons de contrat sont supprimées**, y compris celles que l'écriture attendue vient de poser.
 3. `parcelles_base` — `perimetre` passe à `TRUE`.
 
@@ -268,33 +268,40 @@ confirmation fermée, sélection vidée, déclencheur global incrémenté. Les l
 d'action, la source géométrique et les lignes de zonage suivent la parcelle en
 continuité ; ils partent à son retrait de la continuité.
 
-Pendant la bascule, la fiche d'un élément, ou les parcelles d'un contrat
-enregistrées avec l'une de ces parcelles, l'attendent, puis sont refusées.
-L'édition en masse l'attend aussi, puis pose son contrat sur la parcelle passée
-en continuité : elle ne revérifie pas la parcelle. L'ajout de parcelles au site
-ferait de même pour une parcelle devenue du site entre la sélection et
-l'enregistrement.
+Pendant la bascule, la fiche d'un élément, les parcelles d'un contrat
+enregistrées avec l'une de ces parcelles, ou une édition en masse qui en retient
+une, l'attendent, puis sont refusées. L'ajout de parcelles au site, lui, ne
+revérifie pas la parcelle : pour une parcelle devenue du site entre la
+sélection et l'enregistrement, il attendrait la bascule, puis poserait son
+contrat sur la parcelle passée en continuité.
 
 « Retirer du site » et la suppression du site retirent les liaisons d'une
 parcelle avant de toucher la parcelle elle-même : l'ordre inverse de la
-bascule. L'édition en masse aussi, quand la parcelle porte une liaison vers un
-contrat actif, les seules qu'elle retire ; et elle peut verrouiller plusieurs
-parcelles dans un autre ordre que la bascule, comme toute insertion de lignes
-rattachées à plusieurs parcelles (création d'une action…). L'enregistrement
-des parcelles d'un contrat, lui, retire sans les verrouiller les liaisons des
-parcelles que sa fenêtre désélectionne, dans un ordre qui peut différer de
-celui de la bascule (cas rare, deux parcelles au moins). Si l'un de ces gestes
-croise la bascule au même instant, depuis l'autre instance, les deux peuvent
-s'interbloquer : PostgreSQL annule alors l'un des deux, sans rien laisser à
-moitié. Une bascule annulée dit qu'une autre modification avait lieu, et sa
-confirmation reste ouverte pour réessayer ; un enregistrement des parcelles
-d'un contrat le dit aussi ; les autres gestes, s'ils sont annulés, affichent
-l'erreur brute de PostgreSQL (« deadlock detected »).
+bascule. Un geste qui insère des lignes rattachées à plusieurs parcelles sans
+les avoir verrouillées d'abord (création d'une action…) peut aussi les
+verrouiller dans un autre ordre que la bascule.
+L'enregistrement des parcelles d'un contrat, lui, retire sans les verrouiller
+les liaisons des parcelles que sa fenêtre désélectionne, dans un ordre qui peut
+différer de celui de la bascule (cas rare, deux parcelles au moins). Si l'un
+de ces gestes croise la bascule au même instant, depuis l'autre instance, les
+deux peuvent s'interbloquer : PostgreSQL annule alors l'un des deux, sans rien
+laisser à moitié. Une bascule annulée dit qu'une autre modification avait lieu,
+et sa confirmation reste ouverte pour réessayer ; un enregistrement des
+parcelles d'un contrat le dit aussi ; les autres gestes, s'ils sont annulés,
+affichent l'erreur brute de PostgreSQL (« deadlock detected »).
 
 > Jusqu'à la v3.13, les liaisons étaient supprimées avant le verrou : une
 > fiche, ou les parcelles d'un contrat, enregistrées pendant la bascule
 > pouvaient poser un contrat sur une parcelle qui finissait en continuité. Et
 > une erreur de la base au clic ne faisait rien, sans un mot.
+>
+> Depuis la prod (v3.13), jusqu'à la prochaine release, la fiche,
+> l'enregistrement des parcelles d'un contrat et l'édition en masse ne
+> revérifient pas la parcelle : lancés pendant une bascule, ils l'attendent,
+> puis posent leur contrat — et, pour l'édition en masse, sa source — sur la
+> parcelle passée en continuité, sans erreur. L'édition en masse de la v3.13,
+> qui verrouille ses parcelles au fil de ses écritures, dans un autre ordre,
+> peut aussi s'interbloquer avec la bascule.
 
 ### Modifier des parcelles du site (`pu_maj_parcelle`, `pu_maj_perimetre`, `apply_bulk_update`)
 
@@ -328,13 +335,57 @@ sélection — une erreur de la base, ou plus aucune parcelle cadastrale du site
 est dite, formulaire ouvert —, puis, en **une transaction**
 (`parcelles_bulk_apply`, dans `helpers.R`) :
 
-1. `parcelles` — les champs choisis.
-2. `parcelles_sources_geom` — purge puis pose, pour tout le lot.
-3. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — les liaisons vers un contrat **actif** sont retirées, puis le contrat choisi est posé ; « ❌ Retirer tout contrat » s'arrête au retrait. Les liaisons vers un contrat en élaboration, suspendu, terminé ou résilié restent.
+1. `parcelles_base` — les parcelles sont verrouillées jusqu'à la fin, si elles sont encore du site : une seule retirée ou basculée en continuité depuis la relecture, et rien n'est écrit ; le message nomme ces parcelles (cinq au plus, puis « … ») et invite à rouvrir « Modifier les infos », qui ne reprendra que celles encore du site (s'il n'en reste qu'une, c'est sa fiche qui s'ouvre) — ou, s'il n'en reste aucune, à vider la sélection. Une modification, une bascule, un retrait ou un enregistrement des parcelles d'un contrat, déjà engagé sur l'une d'elles, est attendu ; l'insertion d'une ligne qui s'y rattache (liaison, lien d'action…), non.
+2. `parcelles` — les champs choisis.
+3. `parcelles_sources_geom` — purge puis pose, pour tout le lot.
+4. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — les liaisons vers un contrat **actif** sont retirées, puis le contrat choisi est posé ; « ❌ Retirer tout contrat » s'arrête au retrait. Les liaisons vers un contrat en élaboration, suspendu, terminé ou résilié restent.
 
-Un échec de l'écriture annule tout et le dit, mais ferme le formulaire :
-l'indicateur d'attente l'a remplacé. Puis, la transaction validée : sélection
-vidée, déclencheur global incrémenté.
+Un échec de l'écriture annule tout et le dit (« Modification impossible »),
+mais ferme le formulaire : l'indicateur d'attente l'a remplacé. Puis, la
+transaction validée : sélection vidée, déclencheur global incrémenté.
+
+Pendant l'édition, ses parcelles ne peuvent être ni modifiées, ni basculées, ni
+retirées. Une bascule de l'une d'elles l'attend, puis retire aussi les liaisons
+qu'elle vient de poser ; la fiche d'un élément, l'enregistrement des parcelles
+d'un contrat, ou une autre édition en masse, qui en retient une, l'attend, puis
+passe. Un « Retirer du site » lancé pendant l'édition peut l'attendre, puis
+échouer sur la clé étrangère (message brut) s'il trouve une liaison qu'elle
+vient de poser : rien n'est retiré.
+
+« Retirer du site » et la suppression du site retirent des liaisons avant de
+toucher la parcelle ; l'enregistrement des parcelles d'un contrat retire, sans
+les verrouiller, les liaisons des parcelles que sa fenêtre désélectionne (cas
+rare : deux parcelles au moins, portant son contrat actif). Si l'un de ces
+gestes croise l'édition au même instant, depuis l'autre instance, les deux
+peuvent s'interbloquer : PostgreSQL annule alors l'un des deux, sans rien
+laisser à moitié. Une édition annulée dit qu'une autre modification avait lieu,
+et invite à réessayer.
+
+> Face à la bascule de la v3.13 (celle de la prod, jusqu'à la prochaine
+> release), qui retire les liaisons avant de toucher la parcelle, le verrou ne
+> suffit pas. Déjà en train de basculer la parcelle, elle fait refuser
+> l'édition comme une autre ; mais si elle n'a encore retiré que les liaisons,
+> ou démarre pendant l'édition, la parcelle peut finir en continuité avec le
+> contrat que l'édition vient de poser, sans erreur — ou les deux
+> s'interbloquent.
+>
+> L'édition en masse de la prod (v3.13) ne verrouille ses parcelles qu'au fil
+> de ses écritures, dans un autre ordre : elle peut s'interbloquer avec celle
+> du test. Quand elle ne change que le contrat ou la source, elle ne prend même
+> sur elles qu'un verrou de clé, compatible avec celui de l'édition du test
+> (comme l'enregistrement des parcelles d'un contrat de la v3.13) : rien ne les
+> fait alors passer l'une après l'autre, chacune peut ne pas voir les liaisons
+> que l'autre pose, et une parcelle peut finir avec deux contrats actifs du
+> même type, ou deux sources.
+
+> Jusqu'à la v3.13, les parcelles n'étaient ni revérifiées dans la
+> transaction, ni verrouillées d'emblée (seulement au fil des écritures) : une
+> parcelle basculée en continuité pendant l'édition recevait quand même la
+> source et le contrat choisis. Une parcelle retirée du site faisait échouer
+> l'écriture d'un contrat sur une erreur brute de clé étrangère ; sans contrat,
+> elle était ignorée, mais comptée dans « N parcelle(s) mise(s) à jour ». Et
+> deux éditions en masse des mêmes parcelles, croisées depuis les deux
+> instances, pouvaient leur laisser deux contrats actifs du même type.
 
 ### Retirer des parcelles du site (`confirm_delete_bbox_site`)
 
@@ -393,21 +444,23 @@ Un échec laisse la fenêtre ouverte.
 
 Pendant l'enregistrement, les parcelles retenues ne peuvent être ni modifiées
 ni supprimées : une bascule de l'une d'elles l'attend, puis retire aussi les
-liaisons qu'il vient de poser. Un « Retirer du site » lancé pendant
+liaisons qu'il vient de poser ; une édition en masse qui en retient une
+l'attend, puis passe. Un « Retirer du site » lancé pendant
 l'enregistrement peut l'attendre, puis échouer sur la clé étrangère (message
 brut) : il ne voit pas la liaison qui vient d'être posée, et rien n'est
 retiré.
 
 « Retirer du site » et la suppression du site retirent des liaisons avant de
-toucher la parcelle ; l'édition en masse peut verrouiller plusieurs parcelles
-dans un autre ordre ; une bascule de parcelles que la fenêtre désélectionne
-retire leurs liaisons dans un ordre qui peut différer de celui de
-l'enregistrement (cas rare, deux parcelles au moins). Si l'un de ces gestes
-croise l'enregistrement au même instant, depuis l'autre instance, les deux
-peuvent s'interbloquer : PostgreSQL annule alors l'un des deux, sans rien
-laisser à moitié. Un enregistrement annulé dit qu'une autre modification
-avait lieu, et invite à réessayer ; une bascule annulée le dit aussi ; les
-autres gestes affichent l'erreur brute de PostgreSQL (« deadlock detected »).
+toucher la parcelle ; une bascule, ou une édition en masse, de parcelles que la
+fenêtre désélectionne retire leurs liaisons dans un ordre qui peut différer de
+celui de l'enregistrement (cas rare : deux parcelles au moins ; pour l'édition
+en masse, le contrat doit être actif). Si l'un de ces gestes croise
+l'enregistrement au même instant, depuis l'autre instance, les deux peuvent
+s'interbloquer : PostgreSQL annule alors l'un des deux, sans rien laisser à
+moitié. Un enregistrement annulé dit qu'une autre modification avait lieu, et
+invite à réessayer ; une bascule ou une édition en masse annulée le dit aussi ;
+les autres gestes affichent l'erreur brute de PostgreSQL (« deadlock
+detected »).
 
 > Face à la bascule de la v3.13 (celle de la prod, jusqu'à la prochaine
 > release), qui retire les liaisons avant de toucher la parcelle, le verrou ne
@@ -416,6 +469,12 @@ autres gestes affichent l'erreur brute de PostgreSQL (« deadlock detected »).
 > retiré que les liaisons, ou démarre pendant l'enregistrement, la parcelle
 > peut finir en continuité avec le contrat qu'il vient de poser, sans erreur —
 > ou les deux s'interbloquent.
+>
+> L'édition en masse de la prod (v3.13), elle, ne verrouille ses parcelles
+> qu'au fil de ses écritures, dans un autre ordre : elle peut s'interbloquer
+> avec l'enregistrement. Quand elle ne change aucun attribut, elle ne prend
+> même sur elles qu'un verrou de clé, compatible avec le sien : les deux
+> écritures peuvent alors se croiser sans se voir.
 
 > Jusqu'à la v3.13, les parcelles retenues n'étaient pas revérifiées : une
 > parcelle basculée en continuité depuis l'ouverture de la fenêtre recevait
@@ -431,6 +490,10 @@ autres gestes affichent l'erreur brute de PostgreSQL (« deadlock detected »).
 > **Une parcelle ne peut porter qu'un contrat actif par type.** Le clic et le
 > rectangle refusent une parcelle déjà engagée, en nommant le contrat qui la
 > détient. Retirer une parcelle de la sélection reste toujours possible.
+> L'enregistrement, lui, ne revérifie pas la règle : si, depuis l'ouverture de
+> la fenêtre, une édition en masse ou une fiche a donné un autre contrat actif
+> à une parcelle retenue, il lui repose quand même le sien — et, s'il est actif
+> lui aussi, la parcelle finit avec deux contrats actifs du même type.
 
 ### Supprimer un contrat (`delete_contrat_confirm`)
 
