@@ -149,10 +149,10 @@ sites_server <- function(
     # (.site_sel_rows) et les actions que la confirmation a montrés, figés à
     # son ouverture (site_sel_retirer).
     site_retrait_annonce <- reactiveVal(NULL)
-    # « ➡️ Basculer en continuité » : les parcelles retenues (site_sel_basculer).
-    # Elles restent en base ; seuls leurs liens de contrat sont supprimés,
-    # malgré le nom.
-    parcelle_a_supprimer_site <- reactiveVal(NULL)
+    # « ➡️ Basculer en continuité » : le site et les parcelles retenues, figés
+    # à l'ouverture de la confirmation (site_sel_basculer). Les parcelles
+    # restent en base ; seuls leurs liens de contrat sont supprimés.
+    site_bascule_annonce <- reactiveVal(NULL)
     
     # Remplacer les CHOIX d'un selectize fait transiter son input par une valeur
     # vide avant que la sélection demandée ne soit appliquée. Sans ce drapeau,
@@ -3960,8 +3960,8 @@ sites_server <- function(
     # Les lignes de gestcons.parcelles correspondant à la sélection du site :
     # id, type (1 cadastre, 2 dessin) et code affiché. `strict` : une erreur
     # de la base remonte, pour être montrée comme telle (site_sel_retirer,
-    # site_sel_modifier, apply_bulk_update) ; sinon (safe_db_query) elle vaut
-    # « aucune ligne ».
+    # site_sel_modifier, apply_bulk_update, site_sel_basculer) ; sinon
+    # (safe_db_query) elle vaut « aucune ligne ».
     .site_sel_rows <- function(codes, strict = FALSE) {
       sid <- site_id_edition()
       if (is.null(sid) || length(codes) == 0) return(NULL)
@@ -4041,9 +4041,19 @@ sites_server <- function(
     })
 
     observeEvent(input$site_sel_basculer, {
-      rows <- .site_sel_rows(site_selection())
-      if (is.null(rows) || nrow(rows) == 0) return(invisible(NULL))
-      parcelle_a_supprimer_site(as.integer(rows$parcelle_db_id))
+      sid <- site_id_edition()
+      rows <- tryCatch(.site_sel_rows(site_selection(), strict = TRUE), error = function(e) e)
+      if (inherits(rows, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(rows))
+        return(invisible(NULL))
+      }
+      if (is.null(rows) || nrow(rows) == 0) {
+        showToast("warning", "Rien à basculer",
+                  if (length(site_selection()) == 0) "La sélection est vide."
+                  else "Les éléments sélectionnés ne sont plus des parcelles de ce site ; videz la sélection.")
+        return(invisible(NULL))
+      }
+      site_bascule_annonce(list(sid = sid, pid = as.integer(rows$parcelle_db_id)))
       showModal(modalDialog(
         title = "➡️ Basculer en continuité du site conservatoire",
         easyClose = TRUE,
@@ -4770,7 +4780,7 @@ sites_server <- function(
       selected_site_rv(NULL)
     }
     
-    #' Bascule d'une parcelle du site vers la continuité du site conservatoire
+    #' Bascule de parcelles du site vers la continuité du site conservatoire
     #' -----------------------------------------------------
     #' Sens inverse de la bascule historique (continuité du site conservatoire -> site). La ligne
     #' est CONSERVÉE, seul `perimetre` passe à TRUE : l'id ne change pas, donc
@@ -4779,9 +4789,10 @@ sites_server <- function(
     #' de la continuité du site conservatoire n'en porte pas, c'est l'invariant du modèle.
     observeEvent(input$confirm_bascule_vers_perimetre, {
       debug_print("observeEvent(input$confirm_bascule_vers_perimetre")
-      pid <- parcelle_a_supprimer_site()
-      sid <- site_id_edition()
-      req(pid, sid)
+      a <- site_bascule_annonce()
+      req(a, length(a$pid) > 0, a$sid)
+      pid <- a$pid
+      sid <- a$sid
       if (!isTRUE(can_edit_site())) {
         showToast("warning", "Lecture seule",
                   "Vous n'avez pas les droits (AD ou RS) pour modifier ce site.")
@@ -4794,14 +4805,56 @@ sites_server <- function(
           # pid porte PLUSIEURS parcelles depuis que la bascule se déclenche sur
           # une sélection et non plus sur un clic unique, d'où le IN et
           # l'expansion {pid*} de glue_sql.
+          #
+          # Les parcelles d'abord : verrouillées jusqu'à la fin de la
+          # transaction, si elles sont encore du site ; sinon, rien n'est
+          # écrit. Une écriture déjà engagée sur l'une d'elles — la fiche
+          # « Modifier les infos » d'un élément, qui verrouille la parcelle
+          # dès son premier ordre, ou une liaison déjà insérée — est attendue,
+          # et ce qu'elle a posé part avec les autres liaisons ; une fiche
+          # enregistrée pendant la bascule l'attend, puis est refusée. Avant,
+          # les liaisons partaient AVANT le verrou : une fiche enregistrée
+          # entre-temps pouvait poser un contrat sur une parcelle qui
+          # finissait en continuité. L'ordre des id évite l'interblocage de
+          # deux bascules qui se chevauchent.
+          #
+          # Ce verrou attend aussi, sans limite de durée, toute transaction en
+          # cours qui insère une ligne rattachée à l'une de ces parcelles (lien
+          # d'action, zonage, source…), comme le fait déjà « Retirer du site ».
+          #
+          # Deux limites restent, à lever dans les autres gestes. (1) Ceux qui
+          # retirent des liaisons de ces parcelles AVANT de toucher la parcelle
+          # prennent les verrous dans l'ordre inverse : « Retirer du site », la
+          # suppression du site, save_links d'un contrat que la parcelle porte
+          # déjà, l'édition en masse « contrat seul » si la parcelle porte une
+          # liaison vers un contrat ACTIF (elle ne retire que celles-là), et la
+          # bascule jusqu'à la v3.13. S'ils croisent celle-ci au même instant,
+          # depuis l'autre instance, PostgreSQL peut annuler l'un des deux
+          # (interblocage), sans rien laisser à moitié. (2) save_links et
+          # l'édition en masse ne revérifient pas la parcelle : s'ils n'ont
+          # fait qu'attendre la bascule, ils posent ensuite leur contrat sur
+          # une parcelle passée en continuité. L'invariant ci-dessus n'est donc
+          # pas garanti face à eux.
+          tenues <- DBI::dbGetQuery(conn, log_query(glue::glue_sql("
+            SELECT id FROM gestcons.parcelles_base
+             WHERE id IN ({pid*}) AND site_id = {sid} AND NOT perimetre
+             ORDER BY id
+               FOR UPDATE
+          ", .con = conn)))
+          if (nrow(tenues) < length(pid)) {
+            stop(sprintf(paste("%d parcelle(s) sur %d ne sont plus des parcelles du site (retirées,",
+                               "ou déjà basculées, depuis l'ouverture de la confirmation) : rien n'a été basculé ;",
+                               "annulez, puis recommencez pour voir la situation à jour."),
+                         length(pid) - nrow(tenues), length(pid)), call. = FALSE)
+          }
           tx_execute(conn, glue::glue_sql("
             DELETE FROM gestcons.contrats_foncier_parcelles WHERE parcelle_id IN ({pid*})
           ", .con = conn))
           tx_execute(conn, glue::glue_sql("
             DELETE FROM gestcons.contrats_agricoles_parcelles WHERE parcelle_id IN ({pid*})
           ", .con = conn))
-          # `AND NOT perimetre` : garde contre un double clic ou une session
-          # concurrente qui aurait déjà basculé les parcelles.
+          # Le verrou garantit ce compte ; `AND NOT perimetre` et le compte
+          # restent en garde-fou.
           n <- tx_execute(conn, glue::glue_sql("
             UPDATE gestcons.parcelles_base
                SET perimetre = TRUE,
@@ -4816,13 +4869,22 @@ sites_server <- function(
         })
         TRUE
       }, error = function(e) {
-        showToast("error", "Erreur de bascule", conditionMessage(e))
+        msg <- conditionMessage(e)
+        # L'interblocage décrit plus haut : tout est annulé, et la
+        # confirmation reste ouverte. RPostgres ne transmet que le texte de
+        # l'erreur, en anglais sur ce serveur (lc_messages = C.UTF-8) ; dans
+        # une autre langue, le message brut s'affiche.
+        if (grepl("deadlock detected", msg, fixed = TRUE)) {
+          msg <- paste("Une autre modification de ces parcelles avait lieu au même instant :",
+                       "rien n'a été basculé. Réessayez.")
+        }
+        showToast("error", "Erreur de bascule", msg)
         FALSE
       })
       if (!isTRUE(ok)) return(invisible(NULL))
 
       removeModal()
-      parcelle_a_supprimer_site(NULL)
+      site_bascule_annonce(NULL)
       clear_site_selection()
 
       # Les deux couches changent : la parcelle quitte « Parcelles du site » et

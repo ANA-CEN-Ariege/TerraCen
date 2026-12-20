@@ -216,20 +216,54 @@ déclencheur global incrémenté.
 > laissait aussi les lignes de zonage : une parcelle basculée du site avec les
 > siennes ne pouvait plus être retirée de la continuité.
 
-### Basculer une parcelle de la continuité vers le site (`bascule_confirm`)
+### Basculer des parcelles de la continuité vers le site (`bascule_confirm`)
 
 1. `parcelles_base` — `perimetre` passe à `FALSE`.
 2. `contrats_foncier_parcelles` — rattachement au contrat choisi.
 
 Les acteurs ne sont pas recréés : ils l'ont déjà été à l'ajout en continuité.
 
-### Basculer une parcelle du site vers la continuité (`confirm_bascule_vers_perimetre`)
+### Basculer des parcelles du site vers la continuité (`confirm_bascule_vers_perimetre`)
 
-1. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — **les liaisons de contrat sont supprimées**.
-2. `parcelles_base` — `perimetre` passe à `TRUE`.
+Depuis le pied de carte, « ➡️ Basculer en continuité (N) » (`site_sel_basculer`).
+Le bouton n'est offert que si, au rendu du pied de carte, les parcelles
+retenues sont toutes cadastrales, chacune liée à un contrat foncier au moins,
+et ces contrats tous en élaboration ; ni le clic ni la confirmation ne
+revérifient ces conditions. La sélection est relue au clic : les parcelles qui ne sont plus du
+site sont écartées (« Rien à basculer » s'il n'en reste aucune), et une erreur
+de la base est dite comme telle (« Vérification impossible »), au lieu de ne
+rien faire. Confirmation obligatoire, qui fige le site et les parcelles. En
+**une transaction** :
 
-Les liens d'action, la source géométrique et les lignes de zonage suivent la
-parcelle en continuité ; ils partent à son retrait de la continuité.
+1. `parcelles_base` — les parcelles sont verrouillées jusqu'à la fin, si elles sont encore du site : une seule retirée ou déjà basculée depuis l'ouverture de la confirmation, et rien n'est écrit ; le message invite à annuler, puis à recommencer. Une écriture déjà engagée sur l'une d'elles est attendue : la fiche « Modifier les infos » d'un élément, ou l'insertion d'une ligne qui s'y rattache (liaison de contrat, lien d'action…).
+2. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — **les liaisons de contrat sont supprimées**, y compris celles que l'écriture attendue vient de poser.
+3. `parcelles_base` — `perimetre` passe à `TRUE`.
+
+Un refus laisse la confirmation ouverte. Puis, la transaction validée :
+confirmation fermée, sélection vidée, déclencheur global incrémenté. Les liens
+d'action, la source géométrique et les lignes de zonage suivent la parcelle en
+continuité ; ils partent à son retrait de la continuité.
+
+Pendant la bascule, la fiche d'un élément enregistrée l'attend, puis est
+refusée. L'édition en masse et les parcelles d'un contrat l'attendent aussi,
+puis posent leur contrat sur la parcelle passée en continuité : elles ne
+revérifient pas la parcelle.
+
+« Retirer du site », la suppression du site et les parcelles d'un contrat que
+la parcelle porte déjà retirent ses liaisons avant de toucher la parcelle
+elle-même : l'ordre inverse de la bascule. L'édition en masse limitée au
+contrat aussi, mais seulement si la parcelle porte une liaison vers un contrat
+actif, les seules qu'elle retire. Si l'un de ces gestes croise la bascule au
+même instant, depuis l'autre instance, les deux peuvent s'interbloquer :
+PostgreSQL annule alors l'un des deux, sans rien laisser à moitié. Une bascule
+annulée dit qu'une autre modification avait lieu, et sa confirmation reste
+ouverte pour réessayer ; l'autre geste, s'il est annulé, affiche l'erreur brute
+de PostgreSQL (« deadlock detected »).
+
+> Jusqu'à la v3.13, les liaisons étaient supprimées avant le verrou : une fiche
+> enregistrée pendant la bascule pouvait poser un contrat sur une parcelle qui
+> finissait en continuité. Et une erreur de la base au clic ne faisait rien,
+> sans un mot.
 
 ### Modifier des parcelles du site (`pu_maj_parcelle`, `pu_maj_perimetre`, `apply_bulk_update`)
 
