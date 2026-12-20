@@ -2034,14 +2034,16 @@
         paste0(header, commune_line, surf_line, prop_html, rem_html)
       }
       
-      # Utilitaires DB -> SF
+      # Utilitaires DB -> SF, pour la seule ouverture de la fenêtre (cf_show).
+      # Une erreur de la base remonte : cf_show la montre, sans ouvrir la
+      # fenêtre. Avant, elle valait « aucune ligne ».
       .cf_fetch_sites_ids_for_contrat <- function(cid) {
-        safe_db_query(con, glue::glue("
+        DBI::dbGetQuery(con, log_query(glue::glue("
         SELECT DISTINCT p.site_id
         FROM gestcons.contrats_foncier_parcelles cfp
         JOIN gestcons.parcelles p ON p.id = cfp.parcelle_id
         WHERE cfp.contrat_id = {cid}
-      "))$site_id
+      ")))$site_id
       }
       .cf_fetch_sites_parcelles <- function(site_ids) {
         if (length(site_ids) == 0) return(NULL)
@@ -2128,7 +2130,7 @@
         UNION ALL
         SELECT * FROM man
       ")
-        tryCatch(sf::st_read(con, query = q, quiet = TRUE), error = function(e) NULL)
+        sf::st_read(con, query = q, quiet = TRUE)
       }
       
       # Parcelles d'un contrat (foncier OU agricole) : cadastrales + manuelles,
@@ -2215,7 +2217,7 @@
         UNION ALL
         SELECT * FROM man
       ")
-        tryCatch(sf::st_read(con, query = q, quiet = TRUE), error = function(e) NULL)
+        sf::st_read(con, query = q, quiet = TRUE)
       }
 
       .cf_fetch_contrat_parcelles <- function(cid) {
@@ -2224,12 +2226,12 @@
       
       # Utilitaires DB -> SF pour contrats Agricoles
       .cf_fetch_sites_ids_for_contrat_agri <- function(cid) {
-        safe_db_query(con, glue::glue("
+        DBI::dbGetQuery(con, log_query(glue::glue("
         SELECT DISTINCT p.site_id
         FROM gestcons.contrats_agricoles_parcelles cap
         JOIN gestcons.parcelles p ON p.id = cap.parcelle_id
         WHERE cap.contrat_agri_id = {cid}
-      "))$site_id
+      ")))$site_id
       }
       
       .cf_fetch_contrat_parcelles_agri <- function(cid) {
@@ -2400,37 +2402,69 @@
         contrat_id <- as.integer(sub("^[FA]:", "", raw_id))
         req(!is.na(contrat_id))
         
-        cf_current_contrat_id(contrat_id)
-        cf_current_kind(kind)
-        
         # Tables DB
         tbl_contrat <- if (kind == "F") "gestcons.contrats_fonciers" else "gestcons.contrats_agricoles"
         # tbl_joint non utilisé ici
         
-        # 🔎 Nom du contrat
-        res <- tryCatch(
-          dbGetQuery(con, glue::glue_sql("SELECT nom FROM {tbl} WHERE id = {contrat_id} LIMIT 1", tbl = DBI::SQL(tbl_contrat), .con = con)),
-          error = function(e) data.frame(nom = NA_character_)
-        )
-        contrat_nom <- if (nrow(res) == 1 && !is.na(res$nom[1]) && nzchar(res$nom[1])) res$nom[1] else paste("Contrat", contrat_id)
-        
-        # 1) sites concernés = sites des parcelles déjà rattachées
-        site_ids <- if (kind == "F") {
-          .cf_fetch_sites_ids_for_contrat(contrat_id)
-        } else {
-          .cf_fetch_sites_ids_for_contrat_agri(contrat_id)
+        # Tout est lu avant d'ouvrir la fenêtre ; une erreur de la base est
+        # dite comme telle, et la fenêtre ne s'ouvre pas. Avant, elle passait
+        # pour une absence de données : sur les sites ou la carte, la session
+        # se fermait (voir plus bas) ; sur les parcelles du contrat, la fenêtre
+        # s'ouvrait avec une sélection vide, et l'enregistrer retirait au
+        # contrat ses parcelles des sites que l'utilisateur peut modifier ; sur
+        # le nom, elle s'ouvrait sous « Contrat N », sans dommage.
+        lu <- tryCatch({
+          # 🔎 Nom du contrat
+          res <- DBI::dbGetQuery(con, log_query(glue::glue_sql(
+            "SELECT nom FROM {tbl} WHERE id = {contrat_id} LIMIT 1", tbl = DBI::SQL(tbl_contrat), .con = con)))
+          # 1) sites concernés = sites des parcelles déjà rattachées
+          site_ids <- if (nrow(res) == 0) integer(0) else if (kind == "F") {
+            .cf_fetch_sites_ids_for_contrat(contrat_id)
+          } else {
+            .cf_fetch_sites_ids_for_contrat_agri(contrat_id)
+          }
+          # 2) parcelles bleues = toutes les parcelles de ces sites (cadastre + manuelles)
+          sites_sf <- .cf_fetch_sites_parcelles(site_ids)
+          # 3) parcelles rouges = celles du contrat
+          contrat_sf <- if (length(site_ids) == 0) NULL else if (kind == "F") {
+            .cf_fetch_contrat_parcelles(contrat_id)
+          } else {
+            .cf_fetch_contrat_parcelles_agri(contrat_id)
+          }
+          list(res = res, sites_sf = sites_sf, contrat_sf = contrat_sf)
+        }, error = function(e) e)
+        if (inherits(lu, "error")) {
+          # Au journal du serveur aussi, comme le faisait safe_db_query.
+          message("❌ Fenêtre des parcelles du contrat ", raw_id, " : ", conditionMessage(lu))
+          showToast("error", "Fenêtre impossible à ouvrir", conditionMessage(lu))
+          return(invisible(NULL))
         }
-        
-        # 2) parcelles bleues = toutes les parcelles de ces sites (cadastre + manuelles)
-        sites_sf <- .cf_fetch_sites_parcelles(site_ids)
-        
-        # 3) parcelles rouges = celles du contrat
-        contrat_sf <- if (kind == "F") {
-          .cf_fetch_contrat_parcelles(contrat_id)
-        } else {
-          .cf_fetch_contrat_parcelles_agri(contrat_id)
+        # Le bouton 🗺️ suit la liste des contrats, chargée plus tôt. Entre-temps,
+        # le contrat a pu être supprimé, ou perdre toutes ses parcelles de site
+        # (détachées, retirées du site, basculées en continuité, ou site
+        # supprimé), dans une autre session — autre onglet du navigateur, autre
+        # utilisateur — ou sur l'autre instance. La fenêtre ne montre que les
+        # sites où il a des parcelles : il n'y a plus rien à montrer. On le dit,
+        # et la liste est rechargée (la ligne, ou son bouton, disparaît). Avant,
+        # la session se fermait : sapply() sur zéro site rend une liste, qui ne
+        # peut pas servir d'indice.
+        if (nrow(lu$res) == 0 || is.null(lu$sites_sf) || nrow(lu$sites_sf) == 0) {
+          if (nrow(lu$res) == 0) {
+            showToast("error", "Contrat introuvable", "Il a été supprimé entre-temps ; la liste est rechargée.")
+          } else {
+            showToast("warning", "Plus aucune parcelle de site",
+                      paste("Ce contrat a perdu entre-temps toutes ses parcelles de site (détachées,",
+                            "retirées du site, basculées en continuité, ou site supprimé) : la fenêtre",
+                            "n'a rien à montrer. La liste est rechargée."))
+          }
+          contrats_reload_nonce(isolate(contrats_reload_nonce()) + 1L)
+          return(invisible(NULL))
         }
+        res <- lu$res; sites_sf <- lu$sites_sf; contrat_sf <- lu$contrat_sf
+        contrat_nom <- if (!is.na(res$nom[1]) && nzchar(res$nom[1])) res$nom[1] else paste("Contrat", contrat_id)
         
+        cf_current_contrat_id(contrat_id)
+        cf_current_kind(kind)
         cf_sites_sf(sites_sf)
         cf_contrat_sf(contrat_sf)
         # 1. Parcelles actuellement liées au contrat (tous sites)
@@ -2443,7 +2477,7 @@
         # 2. Déterminer les sites éditables parmi ceux qui contiennent des parcelles (cf_sites_sf)
         # 🚨 Modification pour utiliser sites_sf pour la liste des sites affichés.
         sites_affiches <- if (!is.null(sites_sf) && nrow(sites_sf) > 0) unique(sites_sf$site_id) else integer(0)
-        editable_site_ids <- sites_affiches[sapply(sites_affiches, .user_can_edit_site)]
+        editable_site_ids <- sites_affiches[vapply(sites_affiches, .user_can_edit_site, logical(1))]
         
         # 3. Filtrer les parcelles liées au contrat pour ne garder que celles sur des sites éditables.
         #    Nous devons filtrer `sites_sf` qui contient les IDs des sites.

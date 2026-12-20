@@ -378,8 +378,11 @@ d'acteurs — suppression puis insertion.
 
 ### Rattacher des parcelles depuis la carte (`save_links`)
 
-La carte de la fenêtre est chargée à son ouverture. « 💾 Enregistrer la
-sélection » écrit, en **une transaction** :
+La carte de la fenêtre est chargée à son ouverture. La fenêtre ne s'ouvre pas
+si la base renvoie une erreur (le message la donne), ni si, depuis l'affichage
+de la liste, le contrat a été supprimé ou a perdu toutes ses parcelles de site :
+un message le dit, et la liste est rechargée. « 💾 Enregistrer la sélection »
+écrit, en **une transaction** :
 
 1. `parcelles_base` — les parcelles retenues sont verrouillées jusqu'à la fin (verrou partagé), si elles sont encore rattachées à leur site : une seule retirée ou basculée en continuité depuis l'ouverture de la fenêtre, et rien n'est écrit ; le message nomme ces parcelles (cinq au plus, puis « … ») et invite à les désélectionner — s'il n'y en a pas plus de cinq —, ou à fermer la fenêtre puis à la rouvrir. Une modification ou une suppression déjà engagée de l'une d'elles est attendue ; l'insertion d'une ligne qui s'y rattache, non.
 2. Suppression des liaisons **de ce contrat** sur les sites que l'utilisateur peut éditer. Les autres sites ne sont pas touchés.
@@ -417,7 +420,13 @@ autres gestes affichent l'erreur brute de PostgreSQL (« deadlock detected »).
 > Jusqu'à la v3.13, les parcelles retenues n'étaient pas revérifiées : une
 > parcelle basculée en continuité depuis l'ouverture de la fenêtre recevait
 > quand même le contrat, et une parcelle retirée du site faisait échouer
-> l'enregistrement sur une erreur brute de clé étrangère.
+> l'enregistrement sur une erreur brute de clé étrangère. Et l'ouverture de la
+> fenêtre d'un contrat supprimé, ou qui n'avait plus aucune parcelle de site,
+> fermait la session. Une erreur de la base à l'ouverture la fermait aussi
+> (lecture des sites ou de la carte), ou ouvrait la fenêtre avec une sélection
+> vide (lecture des parcelles du contrat) : l'enregistrer retirait alors au
+> contrat ses parcelles des sites modifiables, sous « Liaisons parcelles
+> enregistrées ».
 
 > **Une parcelle ne peut porter qu'un contrat actif par type.** Le clic et le
 > rectangle refusent une parcelle déjà engagée, en nommant le contrat qui la
