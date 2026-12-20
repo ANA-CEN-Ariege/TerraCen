@@ -4810,9 +4810,11 @@ sites_server <- function(
           # transaction, si elles sont encore du site ; sinon, rien n'est
           # écrit. Une écriture déjà engagée sur l'une d'elles — la fiche
           # « Modifier les infos » d'un élément, qui verrouille la parcelle
-          # dès son premier ordre, ou une liaison déjà insérée — est attendue,
-          # et ce qu'elle a posé part avec les autres liaisons ; une fiche
-          # enregistrée pendant la bascule l'attend, puis est refusée. Avant,
+          # dès son premier ordre, save_links (mod_contrats.R), qui verrouille
+          # en partage les parcelles qu'il retient, ou une liaison déjà
+          # insérée — est attendue, et ce qu'elle a posé part avec les autres
+          # liaisons ; une fiche, ou un save_links qui retient l'une d'elles,
+          # lancés pendant la bascule l'attendent, puis sont refusés. Avant,
           # les liaisons partaient AVANT le verrou : une fiche enregistrée
           # entre-temps pouvait poser un contrat sur une parcelle qui
           # finissait en continuité. L'ordre des id évite l'interblocage de
@@ -4825,16 +4827,29 @@ sites_server <- function(
           # Deux limites restent, à lever dans les autres gestes. (1) Ceux qui
           # retirent des liaisons de ces parcelles AVANT de toucher la parcelle
           # prennent les verrous dans l'ordre inverse : « Retirer du site », la
-          # suppression du site, save_links d'un contrat que la parcelle porte
-          # déjà, l'édition en masse « contrat seul » si la parcelle porte une
-          # liaison vers un contrat ACTIF (elle ne retire que celles-là), et la
-          # bascule jusqu'à la v3.13. S'ils croisent celle-ci au même instant,
-          # depuis l'autre instance, PostgreSQL peut annuler l'un des deux
-          # (interblocage), sans rien laisser à moitié. (2) save_links et
-          # l'édition en masse ne revérifient pas la parcelle : s'ils n'ont
-          # fait qu'attendre la bascule, ils posent ensuite leur contrat sur
-          # une parcelle passée en continuité. L'invariant ci-dessus n'est donc
-          # pas garanti face à eux.
+          # suppression du site, l'édition en masse quand la parcelle porte une
+          # liaison vers un contrat ACTIF (elle ne retire que celles-là), et,
+          # depuis une instance restée en v3.13, la bascule, save_links et la
+          # fiche. D'autres prennent les verrous de plusieurs de ces parcelles,
+          # ou de leurs liaisons, dans un autre ordre que celui des id :
+          # l'édition en masse (UPDATE des parcelles, puis insertion des
+          # liaisons dans l'ordre de la sélection), l'insertion de lignes
+          # rattachées à plusieurs parcelles (création d'une action…), et
+          # save_links (mod_contrats.R), qui retire sans les verrouiller les
+          # liaisons des parcelles que sa fenêtre désélectionne (cas rare, deux
+          # au moins). S'ils croisent la bascule au même instant, depuis
+          # l'autre instance, PostgreSQL peut annuler l'un des deux
+          # (interblocage), sans rien laisser à moitié — sauf la fiche de la
+          # v3.13, qui écrit hors transaction ses attributs et sa source.
+          # (2) L'édition en masse ne revérifie
+          # pas la parcelle, pas plus que l'ajout de parcelles au site
+          # (valider_contrat_global, pour une parcelle devenue du site entre
+          # la sélection et l'enregistrement), ni la fiche et save_links d'une
+          # instance restée en v3.13 : s'ils n'ont fait qu'attendre la
+          # bascule, ils posent ensuite leur contrat sur une parcelle passée
+          # en continuité. L'invariant ci-dessus n'est donc pas garanti face
+          # à eux. save_links, depuis, verrouille d'abord les parcelles qu'il
+          # retient, dans le même ordre, et les revérifie.
           tenues <- DBI::dbGetQuery(conn, log_query(glue::glue_sql("
             SELECT id FROM gestcons.parcelles_base
              WHERE id IN ({pid*}) AND site_id = {sid} AND NOT perimetre

@@ -2688,6 +2688,70 @@
         # code de succès qui suit s'exécuterait comme si l'écriture avait eu lieu.
         tx_ok <- tryCatch({
           pool::poolWithTransaction(con, function(conn) {
+            # 0) Les parcelles retenues d'abord, verrouillées jusqu'à la fin de
+            # la transaction, si elles sont encore rattachées à leur site ;
+            # sinon, rien n'est écrit, et le refus les nomme (cinq au plus).
+            # Elles viennent de
+            # la carte, chargée à l'ouverture de la fenêtre : une parcelle
+            # retirée du site, ou basculée en continuité, depuis cette
+            # ouverture y figure encore. Avant, l'insertion la reprenait quand
+            # même : une parcelle de la continuité recevait le contrat, contre
+            # la règle du modèle (et son retrait de la continuité était ensuite
+            # refusé) ; une parcelle retirée faisait échouer l'insertion sur une
+            # clé étrangère, avec le message brut de PostgreSQL.
+            #
+            # FOR SHARE : jusqu'à la fin de la transaction, personne ne peut
+            # plus modifier ni supprimer ces parcelles, et une modification ou
+            # une suppression déjà engagée de l'une d'elles est attendue, sans
+            # limite de durée (l'instance, un seul processus R, est figée
+            # pendant l'attente) ; si elle l'a retirée ou basculée,
+            # l'enregistrement est alors refusé. Ce verrou ne bloque ni les
+            # lignes qui s'y rattachent (lien d'action, autre liaison), ni un
+            # autre enregistrement des mêmes parcelles. L'ordre des id évite
+            # l'interblocage avec la bascule, qui verrouille dans le même ordre
+            # — sauf, cas rare, pour des parcelles que la fenêtre désélectionne
+            # (deux au moins) : l'étape 1 retire leurs liaisons sans les
+            # verrouiller, dans un ordre qui peut différer de celui de la
+            # bascule. Les gestes qui retirent des liaisons avant de toucher la
+            # parcelle (« Retirer du site », suppression du site), ou qui
+            # modifient plusieurs parcelles dans un autre ordre (édition en
+            # masse), entre autres, peuvent aussi s'interbloquer avec cet
+            # enregistrement s'ils le croisent au même instant, depuis l'autre
+            # instance : PostgreSQL annule alors l'un des deux, sans rien
+            # laisser à moitié.
+            #
+            # Face à la bascule de la v3.13 (celle de la prod jusqu'à la
+            # prochaine release), qui retire les liaisons avant de toucher la
+            # parcelle, ce verrou ne suffit pas. Validée avant, ou déjà en
+            # train de modifier la parcelle, elle fait refuser
+            # l'enregistrement ; mais si elle n'a encore retiré que les
+            # liaisons, ou démarre pendant l'enregistrement, elle peut passer
+            # en continuité une parcelle à laquelle il vient de poser le
+            # contrat, sans erreur — ou s'interbloquer avec lui.
+            if (length(ids) > 0) {
+              tenues <- DBI::dbGetQuery(conn, log_query(glue::glue("
+                SELECT id FROM gestcons.parcelles_base
+                 WHERE id IN ({paste(as.integer(ids), collapse = ',')})
+                   AND site_id IN ({sites_sql}) AND NOT perimetre
+                 ORDER BY id
+                   FOR SHARE
+              ")))
+              if (nrow(tenues) < length(ids)) {
+                # Nommées comme sur la carte (idpar, ou « M-<id> » pour un
+                # périmètre dessiné), cinq au plus : jusque-là, on peut les
+                # désélectionner ; au-delà, seule la réouverture est praticable.
+                perimees <- setdiff(ids, tenues$id)
+                noms <- sort(unique(sites_sf$code[sites_sf$parcelle_id %in% perimees]))
+                consigne <- if (length(noms) <= 5) "désélectionnez-les, ou fermez la fenêtre puis rouvrez-la" else
+                  "fermez la fenêtre puis rouvrez-la"
+                noms <- paste0(paste(utils::head(noms, 5), collapse = ", "), if (length(noms) > 5) ", …" else "")
+                stop(sprintf(paste("%d parcelle(s) sur %d ne sont plus rattachées à leur site (retirées,",
+                                   "ou basculées en continuité, depuis l'ouverture de la fenêtre) : %s. Rien n'a",
+                                   "été enregistré ; %s pour voir la situation à jour."),
+                             length(perimees), length(ids), noms, consigne), call. = FALSE)
+              }
+            }
+
             # 1) Liaisons existantes de CE contrat, UNIQUEMENT sur les sites que
             # l'utilisateur peut éditer : les autres sites sont hors de portée de
             # cette carte et doivent rester intacts.
@@ -2728,7 +2792,18 @@
           })
           TRUE
         }, error = function(e) {
-          showToast("error", "Enregistrement impossible", conditionMessage(e))
+          msg <- conditionMessage(e)
+          # L'interblocage décrit à l'étape 0, quand c'est cet enregistrement
+          # que PostgreSQL annule : tout est annulé, et la fenêtre reste
+          # ouverte. Si c'est l'autre geste, il affiche son propre message.
+          # RPostgres ne transmet que le texte de l'erreur, en anglais sur ce
+          # serveur (lc_messages = C.UTF-8) ; dans une autre langue, le message
+          # brut s'affiche.
+          if (grepl("deadlock detected", msg, fixed = TRUE)) {
+            msg <- paste("Une autre modification de ces parcelles avait lieu au même instant :",
+                         "rien n'a été enregistré. Réessayez.")
+          }
+          showToast("error", "Enregistrement impossible", msg)
           FALSE
         })
         if (!isTRUE(tx_ok)) return(invisible(NULL))
