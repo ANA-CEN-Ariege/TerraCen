@@ -250,18 +250,27 @@ Les acteurs ne sont pas recréés : ils l'ont déjà été à l'ajout en continu
 ### Basculer des parcelles du site vers la continuité (`confirm_bascule_vers_perimetre`)
 
 Depuis le pied de carte, « ➡️ Basculer en continuité (N) » (`site_sel_basculer`).
-Le bouton n'est offert que si, au rendu du pied de carte, les parcelles
-retenues sont toutes cadastrales, chacune liée à un contrat foncier au moins,
-et ces contrats tous en élaboration ; ni le clic ni la confirmation ne
-revérifient ces conditions. La sélection est relue au clic : les parcelles qui ne sont plus du
-site sont écartées (« Rien à basculer » s'il n'en reste aucune), et une erreur
-de la base est dite comme telle (« Vérification impossible »), au lieu de ne
-rien faire. Confirmation obligatoire, qui fige le site et les parcelles. En
-**une transaction** :
+Le bouton n'est offert que si les parcelles retenues sont toutes cadastrales,
+chacune liée à un contrat foncier au moins, et ces contrats tous en cours
+d'élaboration (`.bascule_ecarts`) : la maîtrise n'y est pas acquise. Les
+contrats agricoles n'entrent pas dans cette règle ; leurs liaisons partent
+pourtant aussi. Calculée au rendu du pied de carte, la règle est revérifiée au
+clic, puis à la confirmation : un contrat devenu actif depuis, ou une liaison
+posée vers un contrat actif, fait refuser la bascule (« Bascule impossible »).
+Le refus nomme les parcelles écartées (cinq au plus, puis « … »), chacune avec
+son motif — ses contrats fonciers hors élaboration et leur statut, ou « aucun
+contrat foncier » —, et invite à les retirer de la sélection, ou à la vider
+s'il y en a plus de cinq, ou si aucune ne remplit la règle ; le bouton
+disparaît du pied de carte. La sélection est relue au clic : les parcelles qui
+ne sont plus du site sont écartées (« Rien à basculer » s'il n'en reste
+aucune), et une erreur de la base est dite comme telle (« Vérification
+impossible »), au lieu de ne rien faire. Confirmation obligatoire, qui fige le
+site et les parcelles. En **une transaction** :
 
 1. `parcelles_base` — les parcelles sont verrouillées jusqu'à la fin, si elles sont encore du site : une seule retirée ou déjà basculée depuis l'ouverture de la confirmation, et rien n'est écrit ; le message invite à annuler, puis à recommencer. Une écriture déjà engagée sur l'une d'elles est attendue : la fiche « Modifier les infos » d'un élément, l'enregistrement des parcelles d'un contrat, l'édition en masse, ou l'insertion d'une ligne qui s'y rattache (liaison de contrat, lien d'action…).
-2. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — **les liaisons de contrat sont supprimées**, y compris celles que l'écriture attendue vient de poser.
-3. `parcelles_base` — `perimetre` passe à `TRUE`.
+2. `contrats_foncier_parcelles` (lecture) — la règle du bouton est revérifiée sous ce verrou, liaisons posées par l'écriture attendue comprises : une seule parcelle qui ne la remplit plus, et rien n'est écrit ; le refus la nomme et invite à annuler, puis à la retirer de la sélection (ou à la vider). Le statut d'un contrat n'est pas verrouillé : un changement validé pendant la bascule, après cette lecture, revient au même que s'il la suivait.
+3. `contrats_foncier_parcelles` et `contrats_agricoles_parcelles` — **les liaisons de contrat sont supprimées**, y compris celles que l'écriture attendue vient de poser, quand elles n'ont pas fait refuser la bascule (contrat foncier en cours d'élaboration, contrat agricole).
+4. `parcelles_base` — `perimetre` passe à `TRUE`.
 
 Un refus laisse la confirmation ouverte. Puis, la transaction validée :
 confirmation fermée, sélection vidée, déclencheur global incrémenté. Les liens
@@ -293,7 +302,11 @@ affichent l'erreur brute de PostgreSQL (« deadlock detected »).
 > Jusqu'à la v3.13, les liaisons étaient supprimées avant le verrou : une
 > fiche, ou les parcelles d'un contrat, enregistrées pendant la bascule
 > pouvaient poser un contrat sur une parcelle qui finissait en continuité. Et
-> une erreur de la base au clic ne faisait rien, sans un mot.
+> une erreur de la base au clic ne faisait rien, sans un mot. La règle du
+> bouton n'était revérifiée ni au clic ni à la confirmation : la bascule
+> retirait en silence la liaison d'un contrat devenu actif, ou posée vers un
+> contrat actif, depuis le rendu du pied de carte. La bascule de la prod
+> (v3.13) le fait encore, jusqu'à la prochaine release.
 >
 > Depuis la prod (v3.13), jusqu'à la prochaine release, la fiche,
 > l'enregistrement des parcelles d'un contrat et l'édition en masse ne
@@ -345,12 +358,16 @@ mais ferme le formulaire : l'indicateur d'attente l'a remplacé. Puis, la
 transaction validée : sélection vidée, déclencheur global incrémenté.
 
 Pendant l'édition, ses parcelles ne peuvent être ni modifiées, ni basculées, ni
-retirées. Une bascule de l'une d'elles l'attend, puis retire aussi les liaisons
-qu'elle vient de poser ; la fiche d'un élément, l'enregistrement des parcelles
-d'un contrat, ou une autre édition en masse, qui en retient une, l'attend, puis
-passe. Un « Retirer du site » lancé pendant l'édition peut l'attendre, puis
-échouer sur la clé étrangère (message brut) s'il trouve une liaison qu'elle
-vient de poser : rien n'est retiré.
+retirées. Une bascule de l'une d'elles l'attend, puis revérifie sa règle,
+liaisons posées par l'édition comprises : si l'édition a posé un contrat
+foncier qui n'est pas en cours d'élaboration (un contrat actif, le plus
+souvent), la bascule est refusée (« Bascule impossible »), et ce qu'a écrit
+l'édition reste ; sinon, elle retire aussi les liaisons que l'édition vient de
+poser. La fiche d'un élément, l'enregistrement des parcelles d'un contrat, ou
+une autre édition en masse, qui en retient une, l'attend, puis passe. Un
+« Retirer du site » lancé pendant l'édition peut l'attendre, puis échouer sur
+la clé étrangère (message brut) s'il trouve une liaison qu'elle vient de
+poser : rien n'est retiré.
 
 « Retirer du site » et la suppression du site retirent des liaisons avant de
 toucher la parcelle ; l'enregistrement des parcelles d'un contrat retire, sans
@@ -443,8 +460,11 @@ La désélection d'une parcelle est donc prise en compte par la deuxième étape
 Un échec laisse la fenêtre ouverte.
 
 Pendant l'enregistrement, les parcelles retenues ne peuvent être ni modifiées
-ni supprimées : une bascule de l'une d'elles l'attend, puis retire aussi les
-liaisons qu'il vient de poser ; une édition en masse qui en retient une
+ni supprimées : une bascule de l'une d'elles l'attend, puis revérifie sa
+règle. Si ce contrat est un contrat foncier qui n'est pas en cours
+d'élaboration, elle est refusée (« Bascule impossible »), et les liaisons qu'il
+vient de poser restent ; sinon (contrat foncier en cours d'élaboration, contrat
+agricole), elle les retire aussi. Une édition en masse qui en retient une
 l'attend, puis passe. Un « Retirer du site » lancé pendant
 l'enregistrement peut l'attendre, puis échouer sur la clé étrangère (message
 brut) : il ne voit pas la liaison qui vient d'être posée, et rien n'est

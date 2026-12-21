@@ -150,9 +150,14 @@ sites_server <- function(
     # son ouverture (site_sel_retirer).
     site_retrait_annonce <- reactiveVal(NULL)
     # « ➡️ Basculer en continuité » : le site et les parcelles retenues, figés
-    # à l'ouverture de la confirmation (site_sel_basculer). Les parcelles
-    # restent en base ; seuls leurs liens de contrat sont supprimés.
+    # à l'ouverture de la confirmation (site_sel_basculer), avec leurs codes
+    # (idpar), qui nomment celles qu'un refus écarte. Les parcelles restent en
+    # base ; seuls leurs liens de contrat sont supprimés.
     site_bascule_annonce <- reactiveVal(NULL)
+    # Incrémenté quand le clic ou la confirmation refuse la bascule au nom de
+    # sa règle (.bascule_ecarts) : le pied de carte, qui en dépend, la
+    # recalcule, et le bouton « ➡️ Basculer en continuité » disparaît.
+    bascule_regle_rev <- reactiveVal(0L)
     
     # Remplacer les CHOIX d'un selectize fait transiter son input par une valeur
     # vide avant que la sélection demandée ne soit appliquée. Sans ce drapeau,
@@ -1112,9 +1117,15 @@ sites_server <- function(
       nb_ps   <- length(site_selection())
       has_ps  <- nb_ps > 0
       # La bascule vers la continuité n'est offerte que si la maîtrise n'est
-      # acquise sur AUCUNE des parcelles retenues : toutes leurs liaisons de
-      # contrat doivent être en élaboration. C'est la règle qu'appliquait la
-      # modale du clic, conservée ici pour une sélection entière.
+      # acquise sur AUCUNE des parcelles retenues : la règle de
+      # .bascule_ecarts, calculée ici au rendu. Elle peut ne plus tenir au clic
+      # (un contrat devenu actif, une liaison posée vers un contrat actif,
+      # depuis n'importe quelle session — celle-ci, une autre de la même
+      # instance, ou l'autre instance : ce rendu ne suit aucun déclencheur
+      # partagé) : le clic et la confirmation la revérifient. Un refus
+      # incrémente bascule_regle_rev, lu ici : le pied de carte se recalcule,
+      # et le bouton disparaît.
+      bascule_regle_rev()
       bascule_ok <- has_ps && .site_sel_bascule_possible(site_selection())
       has_pp  <- nb_pp > 0
 
@@ -3977,25 +3988,80 @@ sites_server <- function(
       if (strict) DBI::dbGetQuery(con, log_query(sql)) else safe_db_query(con, sql)
     }
 
-    # Toutes les parcelles retenues sont-elles éligibles à la bascule ?
-    # Règle reprise de la modale du clic : une parcelle cadastrale, portant au
-    # moins un contrat, et dont TOUS les contrats sont en élaboration. Un
-    # contrat actif interdit la rétrogradation.
+    # La règle de la bascule vers la continuité : une parcelle cadastrale,
+    # portant au moins un contrat foncier, et dont TOUS les contrats fonciers
+    # sont en cours d'élaboration — la maîtrise n'y est pas acquise. Un
+    # contrat actif, suspendu, terminé ou résilié interdit la rétrogradation.
+    # Les contrats agricoles n'entrent pas dans la règle ; la bascule retire
+    # pourtant leurs liaisons, comme celles des contrats fonciers.
+    #
+    # Appliquée trois fois : au rendu du pied de carte (le bouton n'est offert
+    # que si elle tient pour toutes les parcelles retenues), au clic, puis
+    # dans la transaction de la confirmation, sous le verrou des parcelles.
+    #
+    # Renvoie les parcelles de `pid` qui ne la remplissent pas, avec leur
+    # motif : leurs contrats fonciers hors élaboration (« nom » : statut),
+    # « aucun contrat foncier », « périmètre dessiné », ou « introuvable »
+    # (absente du résultat). Aucune ligne : toutes la remplissent. `db` : le
+    # pool, ou la connexion de la transaction. `strict` : une erreur de la
+    # base remonte ; sinon (safe_db_query), elle vaut un résultat vide, et
+    # toutes sont écartées.
+    .bascule_ecarts <- function(db, pid, strict = TRUE) {
+      pid <- unique(as.integer(pid))
+      if (length(pid) == 0) return(data.frame(id = integer(0), motif = character(0)))
+      sql <- glue::glue_sql("
+        SELECT p.id, p.type_parcelle_id,
+               count(cf.id)::int AS n_fonciers,
+               string_agg(format('« %s » : %s', cf.nom, COALESCE(st.libelle, 'statut ' || cf.statut_id)),
+                          ', ' ORDER BY cf.nom, cf.id)
+                 FILTER (WHERE cf.statut_id <> {STATUT_CONTRAT_ELABORATION}) AS hors_elaboration
+          FROM gestcons.parcelles_base p
+          LEFT JOIN gestcons.contrats_foncier_parcelles l ON l.parcelle_id = p.id
+          LEFT JOIN gestcons.contrats_fonciers cf ON cf.id = l.contrat_id
+          LEFT JOIN gestcons.dico_type_statut_contrat st ON st.id = cf.statut_id
+         WHERE p.id IN ({pid*})
+         GROUP BY p.id, p.type_parcelle_id
+      ", .con = db)
+      r <- if (strict) DBI::dbGetQuery(db, log_query(sql)) else safe_db_query(db, sql)
+      motif <- vapply(pid, function(i) {
+        k <- match(i, as.integer(r$id))
+        if (is.na(k)) return("introuvable")
+        if (!identical(as.integer(r$type_parcelle_id[k]), 1L)) return("périmètre dessiné")
+        if (!is.na(r$hors_elaboration[k])) return(r$hors_elaboration[k])
+        if (as.integer(r$n_fonciers[k]) == 0L) return("aucun contrat foncier")
+        NA_character_
+      }, character(1))
+      data.frame(id = pid[!is.na(motif)], motif = motif[!is.na(motif)], stringsAsFactors = FALSE)
+    }
+
+    # Le bouton du pied de carte : la règle tient-elle pour toutes les
+    # parcelles retenues ? Une erreur de la base vaut « non ».
     .site_sel_bascule_possible <- function(codes) {
       r <- .site_sel_rows(codes)
       if (is.null(r) || nrow(r) == 0) return(FALSE)
-      if (any(r$type_parcelle_id != 1)) return(FALSE)
-      ids <- paste(as.integer(r$parcelle_db_id), collapse = ",")
-      n <- safe_db_query(con, glue::glue("
-        SELECT
-          count(*) FILTER (WHERE cf.statut_id <> {STATUT_CONTRAT_ELABORATION}) AS hors_elab,
-          count(DISTINCT cfp.parcelle_id) AS avec_contrat
-          FROM gestcons.contrats_foncier_parcelles cfp
-          JOIN gestcons.contrats_fonciers cf ON cf.id = cfp.contrat_id
-         WHERE cfp.parcelle_id IN ({ids})
-      "))
-      isTRUE(as.integer(n$hors_elab[1]) == 0L) &&
-        isTRUE(as.integer(n$avec_contrat[1]) == nrow(r))
+      nrow(.bascule_ecarts(con, r$parcelle_db_id, strict = FALSE)) == 0L
+    }
+
+    # Le refus de la règle, au clic ou à la confirmation : les parcelles
+    # écartées, nommées comme sur la carte (cinq au plus, puis « … »), chacune
+    # avec son motif, échappé — le toast affiche du HTML, et un nom de contrat
+    # est saisi librement. `codes` : les codes des parcelles retenues, nommés
+    # par leur id ; `n_total` : leur nombre.
+    .bascule_refus <- function(ecarts, codes, n_total, confirmation) {
+      nom <- if (is.null(codes)) rep(NA_character_, nrow(ecarts)) else unname(codes[as.character(ecarts$id)])
+      nom[is.na(nom)] <- paste0("#", ecarts$id[is.na(nom)])
+      o <- order(nom)
+      items <- sprintf("%s (%s)", htmltools::htmlEscape(nom[o]), htmltools::htmlEscape(ecarts$motif[o]))
+      liste <- paste0(paste(utils::head(items, 5), collapse = ", "), if (length(items) > 5) ", …" else "")
+      # Cinq au plus, et pas toutes : on peut les désélectionner une à une ;
+      # sinon, il reste à vider la sélection.
+      geste <- if (nrow(ecarts) <= 5 && nrow(ecarts) < n_total) "retirez-les de la sélection" else "videz la sélection"
+      sprintf(paste("%d parcelle(s) sur %d ne peuvent pas passer en continuité : %s.",
+                    "Seule une parcelle cadastrale dont tous les contrats fonciers (un au moins)",
+                    "sont en cours d'élaboration peut y passer. %s"),
+              nrow(ecarts), n_total, liste,
+              if (confirmation) paste0("Rien n'a été basculé ; annulez, puis ", geste, ".")
+              else paste0(toupper(substr(geste, 1, 1)), substring(geste, 2), "."))
     }
 
     observeEvent(input$site_sel_vider, { clear_site_selection() })
@@ -4053,7 +4119,26 @@ sites_server <- function(
                   else "Les éléments sélectionnés ne sont plus des parcelles de ce site ; videz la sélection.")
         return(invisible(NULL))
       }
-      site_bascule_annonce(list(sid = sid, pid = as.integer(rows$parcelle_db_id)))
+      # La règle du bouton, revérifiée : calculée au rendu du pied de carte,
+      # elle peut ne plus tenir (un contrat devenu actif, une liaison posée
+      # vers un contrat actif, depuis n'importe quelle session — celle-ci, une
+      # autre de la même instance, ou l'autre instance). Sans cela, la
+      # confirmation s'ouvrait, et la bascule retirait en silence la liaison
+      # d'un contrat actif. La confirmation la revérifie encore, sous le
+      # verrou des parcelles.
+      codes <- stats::setNames(as.character(rows$code_affiche), as.integer(rows$parcelle_db_id))
+      ecarts <- tryCatch(.bascule_ecarts(con, rows$parcelle_db_id), error = function(e) e)
+      if (inherits(ecarts, "error")) {
+        showToast("error", "Vérification impossible", conditionMessage(ecarts))
+        return(invisible(NULL))
+      }
+      if (nrow(ecarts) > 0) {
+        bascule_regle_rev(bascule_regle_rev() + 1L)
+        showToast("warning", "Bascule impossible",
+                  .bascule_refus(ecarts, codes, nrow(rows), confirmation = FALSE))
+        return(invisible(NULL))
+      }
+      site_bascule_annonce(list(sid = sid, pid = as.integer(rows$parcelle_db_id), codes = codes))
       showModal(modalDialog(
         title = "➡️ Basculer en continuité du site conservatoire",
         easyClose = TRUE,
@@ -4815,10 +4900,12 @@ sites_server <- function(
           # dès son premier ordre, save_links (mod_contrats.R), qui verrouille
           # en partage les parcelles qu'il retient, l'édition en masse
           # (parcelles_bulk_apply, helpers.R), qui verrouille d'abord les
-          # siennes, ou une liaison déjà insérée — est attendue, et ce qu'elle
-          # a posé part avec les autres liaisons ; une fiche, un save_links ou
-          # une édition en masse qui retient l'une d'elles, lancés pendant la
-          # bascule, l'attendent, puis sont refusés. Avant,
+          # siennes, ou une liaison déjà insérée — est attendue ; ce qu'elle a
+          # posé est vu par la revérification de la règle, plus bas : une
+          # liaison vers un contrat foncier hors élaboration fait refuser la
+          # bascule, les autres partent avec les autres liaisons. Une fiche, un
+          # save_links ou une édition en masse qui retient l'une d'elles,
+          # lancés pendant la bascule, l'attendent, puis sont refusés. Avant,
           # les liaisons partaient AVANT le verrou : une fiche enregistrée
           # entre-temps pouvait poser un contrat sur une parcelle qui
           # finissait en continuité. L'ordre des id évite l'interblocage de
@@ -4866,6 +4953,24 @@ sites_server <- function(
                                "annulez, puis recommencez pour voir la situation à jour."),
                          length(pid) - nrow(tenues), length(pid)), call. = FALSE)
           }
+          # La règle du bouton (.bascule_ecarts), revérifiée une dernière fois,
+          # sous ce verrou : depuis le clic, un contrat a pu devenir actif, ou
+          # une liaison vers un contrat actif être posée. Une liaison posée par
+          # une écriture que ce verrou a attendue est vue ici ; une autre doit
+          # attendre la fin de la bascule (insérer une liaison verrouille la
+          # parcelle, en clé, ce que FOR UPDATE exclut). Si une parcelle ne
+          # remplit plus la règle, rien n'est écrit, et le refus la nomme.
+          # Avant, la bascule retirait en silence la liaison d'un contrat actif.
+          #
+          # Le statut d'un contrat n'est pas verrouillé : un changement validé
+          # après cette lecture revient au même que s'il suivait la bascule
+          # (le contrat n'a plus ces parcelles), et le verrouiller ferait
+          # s'interbloquer la bascule avec la suppression d'un contrat.
+          ecarts <- .bascule_ecarts(conn, pid)
+          if (nrow(ecarts) > 0) {
+            stop(errorCondition(.bascule_refus(ecarts, a$codes, length(pid), confirmation = TRUE),
+                                class = "bascule_refus", call = NULL))
+          }
           tx_execute(conn, glue::glue_sql("
             DELETE FROM gestcons.contrats_foncier_parcelles WHERE parcelle_id IN ({pid*})
           ", .con = conn))
@@ -4889,15 +4994,23 @@ sites_server <- function(
         TRUE
       }, error = function(e) {
         msg <- conditionMessage(e)
-        # L'interblocage décrit plus haut : tout est annulé, et la
-        # confirmation reste ouverte. RPostgres ne transmet que le texte de
-        # l'erreur, en anglais sur ce serveur (lc_messages = C.UTF-8) ; dans
-        # une autre langue, le message brut s'affiche.
-        if (grepl("deadlock detected", msg, fixed = TRUE)) {
+        titre <- "Erreur de bascule"
+        if (inherits(e, "bascule_refus")) {
+          # La règle refusée : le pied de carte se recalcule, et le bouton aura
+          # disparu à la fermeture de la confirmation. Le texte reste tel quel,
+          # même s'il contient « deadlock detected » : il nomme des contrats,
+          # dont le nom est saisi librement.
+          titre <- "Bascule impossible"
+          bascule_regle_rev(bascule_regle_rev() + 1L)
+        } else if (grepl("deadlock detected", msg, fixed = TRUE)) {
+          # L'interblocage décrit plus haut : tout est annulé, et la
+          # confirmation reste ouverte. RPostgres ne transmet que le texte de
+          # l'erreur, en anglais sur ce serveur (lc_messages = C.UTF-8) ; dans
+          # une autre langue, le message brut s'affiche.
           msg <- paste("Une autre modification de ces parcelles avait lieu au même instant :",
                        "rien n'a été basculé. Réessayez.")
         }
-        showToast("error", "Erreur de bascule", msg)
+        showToast("error", titre, msg)
         FALSE
       })
       if (!isTRUE(ok)) return(invisible(NULL))
