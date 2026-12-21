@@ -2425,8 +2425,20 @@ strategie_server <- function(id, con, dico_type_milieu, dico_geol,
                                  exiger_vide = !ad)
         }),
         error = function(e) {
-          showToast("error", "Suppression impossible",
-                    paste("Rien n'a été supprimé :", conditionMessage(e)))
+          msg <- conditionMessage(e)
+          # Un interblocage dont cette suppression est la victime (cf.
+          # supprimer_site_complet, helpers.R, étape 0) : tout est annulé ; la
+          # confirmation, que l'indicateur d'attente a remplacée, se referme
+          # avec lui (on.exit). RPostgres ne transmet que le texte de
+          # l'erreur, en anglais sur ce serveur (lc_messages = C.UTF-8) ; dans
+          # une autre langue, le message brut s'affiche.
+          msg <- if (grepl("deadlock detected", msg, fixed = TRUE)) {
+            paste("Une autre modification de ce secteur avait lieu au même instant :",
+                  "rien n'a été supprimé. Réessayez.")
+          } else {
+            paste("Rien n'a été supprimé :", msg)
+          }
+          showToast("error", "Suppression impossible", msg)
           NULL
         })
       if (is.null(bilan)) return(invisible(NULL))

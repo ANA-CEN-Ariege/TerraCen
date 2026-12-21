@@ -2742,18 +2742,19 @@
             # l'enregistrement est alors refusé. Ce verrou ne bloque ni les
             # lignes qui s'y rattachent (lien d'action, autre liaison), ni un
             # autre enregistrement des mêmes parcelles. L'ordre des id évite
-            # l'interblocage avec la bascule et l'édition en masse
-            # (parcelles_bulk_apply, helpers.R), qui verrouillent dans le même
-            # ordre, d'un verrou incompatible avec celui-ci (sur une parcelle
-            # commune, l'un attend l'autre) — sauf, cas rare, pour des parcelles
-            # que la fenêtre désélectionne (deux au moins) : l'étape 1 retire
-            # leurs liaisons sans les verrouiller, dans un ordre qui peut
-            # différer de celui de la bascule, ou de l'édition en masse si ce
-            # contrat est actif. Les gestes qui retirent des liaisons avant de
-            # toucher la parcelle (« Retirer du site », suppression du site),
-            # entre autres, peuvent aussi s'interbloquer avec cet enregistrement
-            # s'ils le croisent au même instant, depuis l'autre instance :
-            # PostgreSQL annule alors l'un des deux, sans rien laisser à moitié.
+            # l'interblocage avec la bascule, l'édition en masse
+            # (parcelles_bulk_apply, helpers.R), « Retirer du site » et la
+            # suppression du site, qui verrouillent dans le même ordre, d'un
+            # verrou incompatible avec celui-ci (sur une parcelle commune, l'un
+            # attend l'autre) — sauf, cas rare, pour des parcelles que la
+            # fenêtre désélectionne (deux au moins) : l'étape 1 retire leurs
+            # liaisons sans les verrouiller, dans un ordre qui peut différer de
+            # celui de ces gestes (de l'édition en masse, si ce contrat est
+            # actif). D'autres gestes, qui retirent des liaisons avant de
+            # toucher la parcelle, peuvent aussi s'interbloquer avec cet
+            # enregistrement s'ils le croisent au même instant, depuis l'autre
+            # instance : PostgreSQL annule alors l'un des deux, sans rien
+            # laisser à moitié.
             #
             # Face à la bascule de la v3.13 (celle de la prod jusqu'à la
             # prochaine release), qui retire les liaisons avant de toucher la

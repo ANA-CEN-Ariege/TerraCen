@@ -1680,8 +1680,20 @@ sites_server <- function(
           supprimer_site_complet(conn, cible$id, TYPE_SITE_CONSERVATOIRE, docs_root)
         }),
         error = function(e) {
-          showToast("error", "Suppression impossible",
-                    paste("Rien n'a été supprimé :", conditionMessage(e)))
+          msg <- conditionMessage(e)
+          # Un interblocage dont cette suppression est la victime (cf.
+          # supprimer_site_complet, étape 0) : tout est annulé ; la
+          # confirmation, que l'indicateur d'attente a remplacée, se referme
+          # avec lui (on.exit). RPostgres ne transmet que le texte de
+          # l'erreur, en anglais sur ce serveur (lc_messages = C.UTF-8) ; dans
+          # une autre langue, le message brut s'affiche.
+          msg <- if (grepl("deadlock detected", msg, fixed = TRUE)) {
+            paste("Une autre modification de ce site avait lieu au même instant :",
+                  "rien n'a été supprimé. Réessayez.")
+          } else {
+            paste("Rien n'a été supprimé :", msg)
+          }
+          showToast("error", "Suppression impossible", msg)
           NULL
         })
       if (is.null(bilan)) return(invisible(NULL))
@@ -3323,30 +3335,61 @@ sites_server <- function(
     
     
     
-    # « 🗑 Retirer du site », confirmé. Une transaction, tout ou rien : les liens
-    # d'action et les actions restées sans parcelle (retirer_actions_parcelles,
-    # même règle que le retrait de la continuité et la suppression d'un site),
-    # les liens de contrats, de protection et de source géométrique — clés en
-    # NO ACTION —, le polygone des parcelles dessinées, puis les parcelles. Les
-    # contrats restent, même sans plus aucune parcelle. Un échec laisse la
-    # confirmation ouverte.
+    # « 🗑 Retirer du site », confirmé. Une transaction, tout ou rien : les
+    # parcelles verrouillées d'abord, puis les liens d'action et les actions
+    # restées sans parcelle (retirer_actions_parcelles, même règle que le
+    # retrait de la continuité et la suppression d'un site), les liens de
+    # contrats, de protection et de source géométrique — clés en NO ACTION —,
+    # le polygone des parcelles dessinées, et enfin les parcelles. Les contrats
+    # restent, même sans plus aucune parcelle. Un échec laisse la confirmation
+    # ouverte.
     observeEvent(input$confirm_delete_bbox_site, {
       debug_print("observeEvent(input$confirm_delete_bbox_site")
       if (!isTRUE(can_edit_site())) return()
       a <- site_retrait_annonce()
       req(a, a$sid, nrow(a$rows) > 0)
       sid <- a$sid
+      change <- "des éléments sélectionnés ont changé entre-temps ; annulez, puis recommencez pour voir la situation à jour."
       bilan <- tryCatch(pool::poolWithTransaction(con, function(conn) {
         # Relues dans la transaction : une parcelle retirée ou basculée en
-        # continuité avant le clic n'est plus visée, ni aucun de ses liens. Si
-        # une autre session en retire une ou la bascule pendant la transaction,
-        # l'un des deux gestes est refusé : ici, la garde du dernier DELETE
-        # annule tout.
+        # continuité avant le clic n'est plus visée, ni aucun de ses liens.
         pids <- DBI::dbGetQuery(conn, log_query(glue::glue("
           SELECT id FROM gestcons.parcelles_base
            WHERE site_id = {as.integer(sid)} AND NOT perimetre
              AND id IN ({.liste_ids_sql(a$rows$parcelle_db_id)})
         ")))$id
+        # Puis verrouillées jusqu'à la fin, avant d'en retirer le moindre
+        # lien, dans l'ordre des id, comme le font la bascule vers la
+        # continuité, l'édition en masse (parcelles_bulk_apply, helpers.R),
+        # save_links (mod_contrats.R), la fiche d'un élément et la suppression
+        # du site (supprimer_site_complet, helpers.R). Une écriture déjà
+        # engagée sur l'une d'elles par l'un de ces gestes est attendue, sans
+        # limite de durée (l'instance, un seul processus R, est figée pendant
+        # l'attente). Si elle l'a retirée ou basculée en continuité, le retrait
+        # est refusé, comme avant ; sinon, il retire aussi ce qu'elle a posé.
+        # Lancés pendant le retrait, ces gestes l'attendent à leur tour. Avant,
+        # les liens partaient AVANT que la parcelle soit tenue : face à l'un
+        # d'eux, au même instant, depuis l'autre instance, PostgreSQL pouvait
+        # annuler l'un des deux (interblocage), avec son message brut.
+        #
+        # FOR NO KEY UPDATE, et non FOR UPDATE : il ne bloque pas l'insertion
+        # des lignes qui s'y rattachent. L'enregistrement des parcelles d'une
+        # action (mod_actions.R), par exemple, retire puis repose ses liens
+        # sans verrouiller d'abord la parcelle : FOR UPDATE le ferait
+        # s'interbloquer avec ce retrait. Un lien posé pendant le retrait
+        # part avec les autres s'il est validé avant leur DELETE ; posé après,
+        # ou pas encore validé à ce moment-là, il le fait échouer, comme avant,
+        # sur la clé étrangère du DELETE final.
+        if (length(pids)) {
+          tenues <- DBI::dbGetQuery(conn, log_query(glue::glue("
+            SELECT id FROM gestcons.parcelles_base
+             WHERE id IN ({.liste_ids_sql(pids)})
+               AND site_id = {as.integer(sid)} AND NOT perimetre
+             ORDER BY id
+               FOR NO KEY UPDATE
+          ")))
+          if (nrow(tenues) < length(pids)) stop(change, call. = FALSE)
+        }
         act <- retirer_actions_parcelles(conn, pids, docs_root, a$inv)
         n <- 0L
         if (length(pids)) {
@@ -3368,14 +3411,26 @@ sites_server <- function(
             DELETE FROM gestcons.parcelles_base
              WHERE id IN ({ids}) AND site_id = {as.integer(sid)} AND NOT perimetre
           "))
-          if (n < length(pids)) {
-            stop("des éléments sélectionnés ont changé entre-temps ; annulez, puis recommencez pour voir la situation à jour.",
-                 call. = FALSE)
-          }
+          # Garde-fou : les parcelles sont tenues depuis le verrou.
+          if (n < length(pids)) stop(change, call. = FALSE)
         }
         c(list(n = as.integer(n)), act)
       }), error = function(e) {
-        showToast("error", "Retrait impossible", paste("Rien n'a été retiré :", conditionMessage(e)))
+        msg <- conditionMessage(e)
+        # Un interblocage dont ce retrait est la victime : tout est annulé, et
+        # la confirmation reste ouverte. Il en reste face aux gestes qui
+        # retirent des liens sans verrouiller d'abord la parcelle (suppression
+        # d'une action ; bascule et retraits d'une instance restée en v3.13…).
+        # RPostgres ne transmet que le texte de l'erreur, en anglais sur ce
+        # serveur (lc_messages = C.UTF-8) ; dans une autre langue, le message
+        # brut s'affiche.
+        msg <- if (grepl("deadlock detected", msg, fixed = TRUE)) {
+          paste("Une autre modification de ces parcelles avait lieu au même instant :",
+                "rien n'a été retiré. Réessayez.")
+        } else {
+          paste("Rien n'a été retiré :", msg)
+        }
+        showToast("error", "Retrait impossible", msg)
         NULL
       })
       if (is.null(bilan)) return(invisible(NULL))
@@ -4899,13 +4954,17 @@ sites_server <- function(
           # « Modifier les infos » d'un élément, qui verrouille la parcelle
           # dès son premier ordre, save_links (mod_contrats.R), qui verrouille
           # en partage les parcelles qu'il retient, l'édition en masse
-          # (parcelles_bulk_apply, helpers.R), qui verrouille d'abord les
-          # siennes, ou une liaison déjà insérée — est attendue ; ce qu'elle a
-          # posé est vu par la revérification de la règle, plus bas : une
-          # liaison vers un contrat foncier hors élaboration fait refuser la
-          # bascule, les autres partent avec les autres liaisons. Une fiche, un
-          # save_links ou une édition en masse qui retient l'une d'elles,
-          # lancés pendant la bascule, l'attendent, puis sont refusés. Avant,
+          # (parcelles_bulk_apply, helpers.R), « Retirer du site » et la
+          # suppression du site (supprimer_site_complet, helpers.R), qui
+          # verrouillent d'abord les leurs, ou une liaison déjà insérée — est
+          # attendue ; une parcelle qu'elle a retirée du site fait refuser la
+          # bascule, et ce qu'elle a posé est vu par la revérification de la
+          # règle, plus bas : une liaison vers un contrat foncier hors
+          # élaboration la fait refuser, les autres partent avec les autres
+          # liaisons. Une fiche, un save_links, une édition en masse ou un
+          # « Retirer du site » qui retient l'une d'elles, lancés pendant la
+          # bascule, l'attendent, puis sont refusés ; la suppression du site
+          # l'attend, puis supprime la parcelle avec la continuité. Avant,
           # les liaisons partaient AVANT le verrou : une fiche enregistrée
           # entre-temps pouvait poser un contrat sur une parcelle qui
           # finissait en continuité. L'ordre des id évite l'interblocage de
@@ -4913,15 +4972,18 @@ sites_server <- function(
           #
           # Ce verrou attend aussi, sans limite de durée, toute transaction en
           # cours qui insère une ligne rattachée à l'une de ces parcelles (lien
-          # d'action, zonage, source…), comme le fait déjà « Retirer du site ».
+          # d'action, zonage, source…), comme le DELETE final de « Retirer du
+          # site » et de la suppression du site.
           #
           # Deux limites restent, à lever dans les autres gestes. (1) Ceux qui
           # retirent des liaisons de ces parcelles AVANT de toucher la parcelle
-          # prennent les verrous dans l'ordre inverse : « Retirer du site », la
-          # suppression du site, et, depuis une instance restée en v3.13, la
+          # prennent les verrous dans l'ordre inverse : depuis une instance
+          # restée en v3.13, « Retirer du site », la suppression du site, la
           # bascule, save_links, la fiche et l'édition en masse (quand la
           # parcelle porte une liaison vers un contrat ACTIF : elle ne retire
-          # que celles-là). D'autres prennent les verrous de plusieurs de ces
+          # que celles-là). « Retirer du site » et la suppression du site,
+          # depuis, verrouillent eux aussi d'abord les parcelles du site, dans
+          # le même ordre. D'autres prennent les verrous de plusieurs de ces
           # parcelles, ou de leurs liaisons, dans un autre ordre que celui des
           # id : l'insertion de lignes rattachées à plusieurs parcelles
           # (création d'une action…), save_links (mod_contrats.R), qui retire

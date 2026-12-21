@@ -946,31 +946,31 @@ parcelles_bulk_apply <- function(con, ids_db, input, user_db_val, site_id, codes
       # première. Ce verrou ne bloque pas les lignes qui s'y rattachent (lien
       # d'action…).
       #
-      # L'ordre des id évite l'interblocage avec la bascule, save_links et une
-      # autre édition en masse, qui verrouillent dans le même ordre — sauf,
-      # cas rare, face à save_links pour des parcelles que sa fenêtre
-      # désélectionne (deux au moins, portant son contrat actif) : il en
-      # retire les liaisons sans les verrouiller, dans un ordre qui peut
-      # différer de celui de l'édition. « Retirer du site » et la suppression
-      # du site, qui retirent des liaisons avant de toucher la parcelle,
-      # peuvent aussi s'interbloquer avec elle. Pour tous, il faut qu'ils la
-      # croisent au même instant, depuis l'autre instance : PostgreSQL annule
-      # alors l'un des deux, sans rien laisser à moitié.
+      # L'ordre des id évite l'interblocage avec la bascule, save_links,
+      # « Retirer du site », la suppression du site et une autre édition en
+      # masse, qui verrouillent dans le même ordre — sauf, cas rare, face à
+      # save_links pour des parcelles que sa fenêtre désélectionne (deux au
+      # moins, portant son contrat actif) : il en retire les liaisons sans les
+      # verrouiller, dans un ordre qui peut différer de celui de l'édition. Il
+      # faut qu'il la croise au même instant, depuis l'autre instance :
+      # PostgreSQL annule alors l'un des deux, sans rien laisser à moitié.
       #
       # Face à la bascule de la v3.13 (celle de la prod jusqu'à la prochaine
       # release), qui retire les liaisons avant de toucher la parcelle, ce
       # verrou ne suffit pas : si elle n'a encore retiré que les liaisons, ou
       # démarre pendant l'édition, elle peut passer en continuité une parcelle
       # à laquelle l'édition vient de poser un contrat, sans erreur — ou
-      # s'interbloquer avec elle. L'édition en masse de la v3.13 ne verrouille
-      # ses parcelles qu'au fil de ses écritures, dans un autre ordre : elle
-      # peut aussi s'interbloquer avec celle-ci. Quand elle ne change que le
-      # contrat ou la source, elle ne prend même sur elles qu'un verrou de clé,
-      # compatible avec celui-ci, comme l'enregistrement des parcelles d'un
-      # contrat de la v3.13 : rien ne sérialise alors ces écritures et
-      # celle-ci, chacune peut ne pas voir les liaisons que l'autre pose, et
-      # une parcelle peut finir avec deux contrats actifs du même type, ou
-      # deux sources.
+      # s'interbloquer avec elle. « Retirer du site » et la suppression du site
+      # de la v3.13, qui retirent eux aussi les liaisons avant de toucher la
+      # parcelle, peuvent s'interbloquer avec celle-ci. L'édition en masse de
+      # la v3.13 ne verrouille ses parcelles qu'au fil de ses écritures, dans
+      # un autre ordre : elle peut aussi s'interbloquer avec celle-ci. Quand
+      # elle ne change que le contrat ou la source, elle ne prend même sur
+      # elles qu'un verrou de clé, compatible avec celui-ci, comme
+      # l'enregistrement des parcelles d'un contrat de la v3.13 : rien ne
+      # sérialise alors ces écritures et celle-ci, chacune peut ne pas voir
+      # les liaisons que l'autre pose, et une parcelle peut finir avec deux
+      # contrats actifs du même type, ou deux sources.
       tenues <- DBI::dbGetQuery(conn, log_query(glue("
         SELECT id FROM gestcons.parcelles_base
          WHERE id IN ({ids_sql}) AND site_id = {as.integer(site_id)} AND NOT perimetre
@@ -1310,9 +1310,12 @@ confirm_suppression <- function(ns, quoi, confirm_id, details = character(0), co
 # Partagée par l'onglet Sites (un site conservatoire) et la Stratégie foncière
 # (un secteur d'intervention) : un seul code pour un même parcellaire.
 #
-# Même ordre que scripts/delete_site.sql, imposé par les clés étrangères,
+# D'abord le site et ses parcelles du site, verrouillés (supprimer_site_complet,
+# étape 0). Ensuite l'ordre de scripts/delete_site.sql — à ceci près que la
+# source géométrique part avant le zonage —, imposé par les clés étrangères,
 # presque toutes en NO ACTION : liens des parcelles, actions, contrat de
-# préfiguration, parcelles, puis les tables qui pointent vers le site.
+# préfiguration, parcelles, puis les tables qui pointent vers le site. Ce
+# script, lancé à la main, ne verrouille rien d'abord.
 #
 # Partent avec le site ou le secteur : ses parcelles et tous leurs liens ; les
 # actions dont toutes les parcelles sont chez lui, avec leurs documents ; son
@@ -1600,6 +1603,52 @@ supprimer_site_complet <- function(conn, sid, type_site_id, docs_root, exiger_vi
   sid <- as.integer(sid)
   type_site_id <- as.integer(type_site_id)
   mot <- .mot_type_site(type_site_id)
+
+  # 0. Lui, puis ses parcelles du site (NOT perimetre), dans l'ordre des id,
+  # verrouillés jusqu'à la fin avant tout autre ordre, y compris l'inventaire,
+  # qui est ainsi relu sous ces verrous. Une écriture déjà engagée sur l'un
+  # d'eux est attendue, sans limite de durée (l'instance, un seul processus R,
+  # est figée pendant l'attente) : l'enregistrement du site (update_site), la
+  # promotion d'un secteur en site, une autre suppression ; et, sur ses
+  # parcelles, ceux qui les verrouillent aussi d'abord, dans le même ordre —
+  # la bascule vers la continuité, l'édition en masse, save_links, la fiche
+  # d'un élément, « Retirer du site ». Lancés pendant la suppression, ces
+  # gestes l'attendent à leur tour. Avant, liens et lignes rattachées
+  # partaient AVANT que le site et ses parcelles soient tenus : face à l'un
+  # d'eux, au même instant, depuis l'autre instance, PostgreSQL pouvait
+  # annuler l'un des deux (interblocage), avec son message brut. Un secteur
+  # promu en site pendant l'attente n'est plus un secteur : sa suppression
+  # est refusée. Des interblocages restent possibles face aux gestes qui
+  # retirent des lignes sans verrouiller d'abord le site ou ses parcelles —
+  # ajout de parcelles au site avec le contrat de préfiguration, suppression
+  # d'une action, save_links pour les parcelles que sa fenêtre désélectionne —,
+  # et face à une instance restée en v3.13 : les deux appelants (mod_sites.R,
+  # mod_strategie.R) les disent en clair.
+  #
+  # Pas les parcelles de continuité, ni celles d'un secteur (toutes en
+  # perimetre) : les retraits de la continuité et d'un secteur, qui en
+  # retirent les liens avant de toucher la parcelle, s'interbloqueraient
+  # avec ce verrou. FOR NO KEY UPDATE, et non FOR UPDATE : il ne bloque pas
+  # l'insertion des lignes qui s'y rattachent (rôle, lien à un document de
+  # gestion, parcelle ajoutée au site, lien d'action…), dont plusieurs gestes
+  # retirent d'abord une ligne que cette suppression retire aussi : FOR UPDATE
+  # les ferait s'interbloquer avec elle. Une telle ligne posée pendant la
+  # suppression part avec le reste si elle est validée avant le DELETE de sa
+  # table ; posée après, ou pas encore validée à ce moment-là, elle la fait
+  # échouer, comme avant, sur une clé étrangère — sauf un statut, supprimé en
+  # cascade avec le site.
+  if (nrow(DBI::dbGetQuery(conn, log_query(glue::glue("
+        SELECT id FROM gestcons.sites
+         WHERE id = {sid} AND type_site_id = {type_site_id}
+           FOR NO KEY UPDATE")))) == 0) {
+    stop("ce ", mot, " n'existe plus.")
+  }
+  DBI::dbGetQuery(conn, log_query(glue::glue("
+    SELECT id FROM gestcons.parcelles_base
+     WHERE site_id = {sid} AND NOT perimetre
+     ORDER BY id
+       FOR NO KEY UPDATE")))
+
   inv <- inventaire_suppression_site(conn, sid, type_site_id)
   if (is.null(inv)) stop("ce ", mot, " n'existe plus.")
   if (isTRUE(exiger_vide) && inv$comptes$parcelles + inv$comptes$continuite > 0) {
@@ -1607,10 +1656,13 @@ supprimer_site_complet <- function(conn, sid, type_site_id, docs_root, exiger_vi
   }
   parcelles <- glue::glue("(SELECT id FROM gestcons.parcelles_base WHERE site_id = {sid})")
 
-  # 1. Les liens de ses parcelles
+  # 1. Les liens de ses parcelles. La source avant le zonage, comme les
+  # retraits de la continuité et d'un secteur : dans l'ordre inverse, la
+  # suppression et l'un d'eux, sur une même parcelle de continuité ou de
+  # secteur, au même instant, pouvaient s'interbloquer.
   for (t in c("contrats_foncier_parcelles", "contrats_agricoles_parcelles",
               "animation_parcelles",
-              "parcelles_protection", "parcelles_sources_geom")) {
+              "parcelles_sources_geom", "parcelles_protection")) {
     tx_execute(conn, glue::glue("DELETE FROM gestcons.{t} WHERE parcelle_id IN {parcelles}"))
   }
 
