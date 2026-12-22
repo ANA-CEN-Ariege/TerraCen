@@ -125,8 +125,7 @@ contrats rechargés, déclencheur global incrémenté.
 > des parcelles d'un contrat ou à « Retirer du site », au même instant, depuis
 > l'autre instance, la suppression pouvait s'interbloquer avec eux, et
 > affichait alors l'erreur brute — comme face aux retraits de la continuité et
-> d'un secteur, qui retirent la source et le zonage dans l'autre ordre. La
-> suppression de la prod (v3.13) le fait encore, jusqu'à la prochaine release.
+> d'un secteur, qui retirent la source et le zonage dans l'autre ordre.
 
 > **Jamais supprimés** : les autres contrats, même sans plus aucune parcelle —
 > la confirmation les nomme, pour qu'on les traite dans l'onglet Contrats —,
@@ -341,18 +340,7 @@ affichent l'erreur brute de PostgreSQL (« deadlock detected »).
 > une erreur de la base au clic ne faisait rien, sans un mot. La règle du
 > bouton n'était revérifiée ni au clic ni à la confirmation : la bascule
 > retirait en silence la liaison d'un contrat devenu actif, ou posée vers un
-> contrat actif, depuis le rendu du pied de carte. La bascule de la prod
-> (v3.13) le fait encore, jusqu'à la prochaine release.
->
-> Depuis la prod (v3.13), jusqu'à la prochaine release, la fiche,
-> l'enregistrement des parcelles d'un contrat et l'édition en masse ne
-> revérifient pas la parcelle : lancés pendant une bascule, ils l'attendent,
-> puis posent leur contrat — et, pour l'édition en masse, sa source — sur la
-> parcelle passée en continuité, sans erreur. L'édition en masse de la v3.13,
-> qui verrouille ses parcelles au fil de ses écritures, dans un autre ordre,
-> peut aussi s'interbloquer avec la bascule, comme « Retirer du site » et la
-> suppression du site de la v3.13, qui retirent les liaisons d'une parcelle
-> avant de toucher la parcelle elle-même.
+> contrat actif, depuis le rendu du pied de carte.
 
 ### Modifier des parcelles du site (`pu_maj_parcelle`, `pu_maj_perimetre`, `apply_bulk_update`)
 
@@ -413,25 +401,6 @@ depuis l'autre instance, les deux peuvent s'interbloquer : PostgreSQL annule
 alors l'un des deux, sans rien laisser à moitié. Une édition annulée dit
 qu'une autre modification avait lieu, et invite à réessayer.
 
-> Face à la bascule de la v3.13 (celle de la prod, jusqu'à la prochaine
-> release), qui retire les liaisons avant de toucher la parcelle, le verrou ne
-> suffit pas. Déjà en train de basculer la parcelle, elle fait refuser
-> l'édition comme une autre ; mais si elle n'a encore retiré que les liaisons,
-> ou démarre pendant l'édition, la parcelle peut finir en continuité avec le
-> contrat que l'édition vient de poser, sans erreur — ou les deux
-> s'interbloquent. « Retirer du site » et la suppression du site de la v3.13,
-> qui retirent eux aussi les liaisons avant de toucher la parcelle, peuvent
-> s'interbloquer avec l'édition.
->
-> L'édition en masse de la prod (v3.13) ne verrouille ses parcelles qu'au fil
-> de ses écritures, dans un autre ordre : elle peut s'interbloquer avec celle
-> du test. Quand elle ne change que le contrat ou la source, elle ne prend même
-> sur elles qu'un verrou de clé, compatible avec celui de l'édition du test
-> (comme l'enregistrement des parcelles d'un contrat de la v3.13) : rien ne les
-> fait alors passer l'une après l'autre, chacune peut ne pas voir les liaisons
-> que l'autre pose, et une parcelle peut finir avec deux contrats actifs du
-> même type, ou deux sources.
-
 > Jusqu'à la v3.13, les parcelles n'étaient ni revérifiées dans la
 > transaction, ni verrouillées d'emblée (seulement au fil des écritures) : une
 > parcelle basculée en continuité pendant l'édition recevait quand même la
@@ -477,8 +446,7 @@ invalidé, déclencheur global incrémenté.
 > tenues : face à la bascule, à la fiche, à l'édition en masse ou à
 > l'enregistrement des parcelles d'un contrat, au même instant, depuis l'autre
 > instance, le retrait pouvait s'interbloquer avec eux, et affichait alors
-> l'erreur brute. Le retrait de la prod (v3.13) le fait encore, jusqu'à la
-> prochaine release ; il peut aussi s'interbloquer avec celui du test.
+> l'erreur brute.
 
 ---
 
@@ -531,22 +499,6 @@ instance, les deux peuvent s'interbloquer : PostgreSQL annule alors l'un des
 deux, sans rien laisser à moitié. Un enregistrement annulé dit qu'une autre
 modification avait lieu, et invite à réessayer ; les quatre autres gestes, s'ils
 sont annulés, le disent aussi.
-
-> Face à la bascule de la v3.13 (celle de la prod, jusqu'à la prochaine
-> release), qui retire les liaisons avant de toucher la parcelle, le verrou ne
-> suffit pas. Validée avant l'enregistrement, ou déjà en train de basculer la
-> parcelle, elle le fait refuser comme une autre ; mais si elle n'a encore
-> retiré que les liaisons, ou démarre pendant l'enregistrement, la parcelle
-> peut finir en continuité avec le contrat qu'il vient de poser, sans erreur —
-> ou les deux s'interbloquent. « Retirer du site » et la suppression du site de
-> la v3.13, qui retirent eux aussi les liaisons avant de toucher la parcelle,
-> peuvent s'interbloquer avec l'enregistrement.
->
-> L'édition en masse de la prod (v3.13), elle, ne verrouille ses parcelles
-> qu'au fil de ses écritures, dans un autre ordre : elle peut s'interbloquer
-> avec l'enregistrement. Quand elle ne change aucun attribut, elle ne prend
-> même sur elles qu'un verrou de clé, compatible avec le sien : les deux
-> écritures peuvent alors se croiser sans se voir.
 
 > Jusqu'à la v3.13, les parcelles retenues n'étaient pas revérifiées : une
 > parcelle basculée en continuité depuis l'ouverture de la fenêtre recevait

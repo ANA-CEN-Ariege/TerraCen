@@ -954,23 +954,6 @@ parcelles_bulk_apply <- function(con, ids_db, input, user_db_val, site_id, codes
       # verrouiller, dans un ordre qui peut différer de celui de l'édition. Il
       # faut qu'il la croise au même instant, depuis l'autre instance :
       # PostgreSQL annule alors l'un des deux, sans rien laisser à moitié.
-      #
-      # Face à la bascule de la v3.13 (celle de la prod jusqu'à la prochaine
-      # release), qui retire les liaisons avant de toucher la parcelle, ce
-      # verrou ne suffit pas : si elle n'a encore retiré que les liaisons, ou
-      # démarre pendant l'édition, elle peut passer en continuité une parcelle
-      # à laquelle l'édition vient de poser un contrat, sans erreur — ou
-      # s'interbloquer avec elle. « Retirer du site » et la suppression du site
-      # de la v3.13, qui retirent eux aussi les liaisons avant de toucher la
-      # parcelle, peuvent s'interbloquer avec celle-ci. L'édition en masse de
-      # la v3.13 ne verrouille ses parcelles qu'au fil de ses écritures, dans
-      # un autre ordre : elle peut aussi s'interbloquer avec celle-ci. Quand
-      # elle ne change que le contrat ou la source, elle ne prend même sur
-      # elles qu'un verrou de clé, compatible avec celui-ci, comme
-      # l'enregistrement des parcelles d'un contrat de la v3.13 : rien ne
-      # sérialise alors ces écritures et celle-ci, chacune peut ne pas voir
-      # les liaisons que l'autre pose, et une parcelle peut finir avec deux
-      # contrats actifs du même type, ou deux sources.
       tenues <- DBI::dbGetQuery(conn, log_query(glue("
         SELECT id FROM gestcons.parcelles_base
          WHERE id IN ({ids_sql}) AND site_id = {as.integer(site_id)} AND NOT perimetre
@@ -1618,12 +1601,12 @@ supprimer_site_complet <- function(conn, sid, type_site_id, docs_root, exiger_vi
   # d'eux, au même instant, depuis l'autre instance, PostgreSQL pouvait
   # annuler l'un des deux (interblocage), avec son message brut. Un secteur
   # promu en site pendant l'attente n'est plus un secteur : sa suppression
-  # est refusée. Des interblocages restent possibles face aux gestes qui
-  # retirent des lignes sans verrouiller d'abord le site ou ses parcelles —
-  # ajout de parcelles au site avec le contrat de préfiguration, suppression
-  # d'une action, save_links pour les parcelles que sa fenêtre désélectionne —,
-  # et face à une instance restée en v3.13 : les deux appelants (mod_sites.R,
-  # mod_strategie.R) les disent en clair.
+  # est refusée. Des interblocages restent possibles face à certains gestes
+  # qui écrivent sans verrouiller d'abord le site ou ses parcelles, par
+  # exemple l'ajout de parcelles au site avec le contrat de préfiguration, la
+  # suppression d'une action, ou save_links pour les parcelles que sa
+  # fenêtre désélectionne. Les deux appelants (mod_sites.R, mod_strategie.R)
+  # les disent en clair.
   #
   # Pas les parcelles de continuité, ni celles d'un secteur (toutes en
   # perimetre) : les retraits de la continuité et d'un secteur, qui en

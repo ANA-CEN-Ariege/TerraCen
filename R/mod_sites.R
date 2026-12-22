@@ -3419,8 +3419,8 @@ sites_server <- function(
         msg <- conditionMessage(e)
         # Un interblocage dont ce retrait est la victime : tout est annulé, et
         # la confirmation reste ouverte. Il en reste face aux gestes qui
-        # retirent des liens sans verrouiller d'abord la parcelle (suppression
-        # d'une action ; bascule et retraits d'une instance restée en v3.13…).
+        # retirent des liens sans verrouiller d'abord la parcelle (la
+        # suppression d'une action, par exemple).
         # RPostgres ne transmet que le texte de l'erreur, en anglais sur ce
         # serveur (lc_messages = C.UTF-8) ; dans une autre langue, le message
         # brut s'affiche.
@@ -4975,34 +4975,20 @@ sites_server <- function(
           # d'action, zonage, source…), comme le DELETE final de « Retirer du
           # site » et de la suppression du site.
           #
-          # Deux limites restent, à lever dans les autres gestes. (1) Ceux qui
-          # retirent des liaisons de ces parcelles AVANT de toucher la parcelle
-          # prennent les verrous dans l'ordre inverse : depuis une instance
-          # restée en v3.13, « Retirer du site », la suppression du site, la
-          # bascule, save_links, la fiche et l'édition en masse (quand la
-          # parcelle porte une liaison vers un contrat ACTIF : elle ne retire
-          # que celles-là). « Retirer du site » et la suppression du site,
-          # depuis, verrouillent eux aussi d'abord les parcelles du site, dans
-          # le même ordre. D'autres prennent les verrous de plusieurs de ces
-          # parcelles, ou de leurs liaisons, dans un autre ordre que celui des
-          # id : l'insertion de lignes rattachées à plusieurs parcelles
-          # (création d'une action…), save_links (mod_contrats.R), qui retire
-          # sans les verrouiller les liaisons des parcelles que sa fenêtre
-          # désélectionne (cas rare, deux au moins), et l'édition en masse de
-          # la v3.13 (UPDATE des parcelles, puis insertion des liaisons dans
-          # l'ordre de la sélection). S'ils croisent la bascule au même
-          # instant, depuis l'autre instance, PostgreSQL peut annuler l'un des
-          # deux (interblocage), sans rien laisser à moitié — sauf la fiche de
-          # la v3.13, qui écrit hors transaction ses attributs et sa source.
-          # (2) L'ajout de parcelles au site (valider_contrat_global, pour une
-          # parcelle devenue du site entre la sélection et l'enregistrement)
-          # ne revérifie pas la parcelle, pas plus que la fiche, save_links et
-          # l'édition en masse d'une instance restée en v3.13 : s'ils n'ont
-          # fait qu'attendre la bascule, ils posent ensuite leur contrat sur
-          # une parcelle passée en continuité. L'invariant ci-dessus n'est donc
-          # pas garanti face à eux. save_links et l'édition en masse, depuis,
-          # verrouillent d'abord les parcelles qu'ils retiennent, dans le même
-          # ordre, et les revérifient.
+          # Deux limites restent, à lever dans les autres gestes. (1) Certains
+          # prennent les verrous de plusieurs de ces parcelles, ou de leurs
+          # liaisons, dans un autre ordre que celui des id : l'insertion de
+          # lignes rattachées à plusieurs parcelles (création d'une action…),
+          # et save_links (mod_contrats.R), qui retire sans les verrouiller
+          # les liaisons des parcelles que sa fenêtre désélectionne (cas rare,
+          # deux au moins). S'ils croisent la bascule au même instant, depuis
+          # l'autre instance, PostgreSQL peut annuler l'un des deux
+          # (interblocage), sans rien laisser à moitié. (2) L'ajout de
+          # parcelles au site (valider_contrat_global, pour une parcelle
+          # devenue du site entre la sélection et l'enregistrement) ne
+          # revérifie pas la parcelle : s'il n'a fait qu'attendre la bascule,
+          # il pose ensuite son contrat sur une parcelle passée en continuité.
+          # L'invariant ci-dessus n'est donc pas garanti face à lui.
           tenues <- DBI::dbGetQuery(conn, log_query(glue::glue_sql("
             SELECT id FROM gestcons.parcelles_base
              WHERE id IN ({pid*}) AND site_id = {sid} AND NOT perimetre

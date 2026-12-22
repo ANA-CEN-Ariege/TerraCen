@@ -2750,28 +2750,15 @@
             # fenêtre désélectionne (deux au moins) : l'étape 1 retire leurs
             # liaisons sans les verrouiller, dans un ordre qui peut différer de
             # celui de ces gestes (de l'édition en masse, si ce contrat est
-            # actif). D'autres gestes, qui retirent des liaisons avant de
-            # toucher la parcelle, peuvent aussi s'interbloquer avec cet
-            # enregistrement s'ils le croisent au même instant, depuis l'autre
-            # instance : PostgreSQL annule alors l'un des deux, sans rien
-            # laisser à moitié.
+            # actif). Si l'un d'eux croise alors cet enregistrement au même
+            # instant, depuis l'autre instance, PostgreSQL annule l'un des
+            # deux, sans rien laisser à moitié.
             #
-            # Face à la bascule de la v3.13 (celle de la prod jusqu'à la
-            # prochaine release), qui retire les liaisons avant de toucher la
-            # parcelle, ce verrou ne suffit pas. Validée avant, ou déjà en
-            # train de modifier la parcelle, elle fait refuser
-            # l'enregistrement ; mais si elle n'a encore retiré que les
-            # liaisons, ou démarre pendant l'enregistrement, elle peut passer
-            # en continuité une parcelle à laquelle il vient de poser le
-            # contrat, sans erreur — ou s'interbloquer avec lui. L'édition en
-            # masse de la v3.13 ne verrouille ses parcelles qu'au fil de ses
-            # écritures, dans un autre ordre : elle peut aussi s'interbloquer
-            # avec cet enregistrement. Quand elle ne change aucun attribut,
-            # elle ne prend même sur elles qu'un verrou de clé, compatible avec
-            # celui-ci : les deux écritures peuvent alors se croiser sans se
-            # voir. (Cet enregistrement ne revérifie pas, de toute façon, les
-            # autres contrats actifs de ses parcelles : la règle « un contrat
-            # actif par type » n'est gardée qu'au clic, cf. .cf_codes_bloques.)
+            # Cet enregistrement ne revérifie pas les autres contrats actifs de
+            # ses parcelles : la règle « un contrat actif par type » n'est
+            # gardée qu'à l'ajout d'une parcelle cadastrale à la sélection, au
+            # clic ou au rectangle (cf. .cf_codes_bloques, qui ignore les
+            # périmètres dessinés).
             if (length(ids) > 0) {
               tenues <- DBI::dbGetQuery(conn, log_query(glue::glue("
                 SELECT id FROM gestcons.parcelles_base
