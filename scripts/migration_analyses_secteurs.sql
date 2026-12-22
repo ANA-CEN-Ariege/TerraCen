@@ -126,8 +126,8 @@ COMMENT ON COLUMN gestcons.v_analyses_sites.ouverture_public     IS 'conditions 
 -- élaboration ? » était sans réponse.
 --
 -- ⚠️ Les NOMS DE CONTRATS partent chez Anthropic avec les réponses, et
--- certains portent un patronyme (« Convention assistance technique CAMARADE -
--- GUIBERT »). Demande explicite de l'utilisateur, consignée pour que le choix
+-- certains portent un patronyme (« Convention assistance technique <COMMUNE> -
+-- <NOM> »). Demande explicite de l'utilisateur, consignée pour que le choix
 -- reste visible.
 -- ---------------------------------------------------------------------------
 -- Les sites ET les secteurs du périmètre, une fois pour toutes.

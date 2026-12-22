@@ -140,8 +140,8 @@ acteurs_server <- function(id, con, dico_type_acteur, acteurs_existants_rv = NUL
 
       # Les deux colonnes d'icônes portent du HTML ; les six autres sont des
       # champs de formulaire libre et doivent être échappées. Un acteur nommé
-      # « Fiona & Floriane » existe déjà en base : le rendu était donc déjà
-      # incorrect avant même qu'on parle d'injection.
+      # sur le modèle « Prénom1 & Prénom2 » existe déjà en base : le rendu était
+      # donc déjà incorrect avant même qu'on parle d'injection.
       d <- echapper_sauf(d, c("👁", "✏️"))
 
       DT::datatable(

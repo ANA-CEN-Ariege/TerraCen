@@ -731,7 +731,7 @@ docs_delete <- function(con, docs_root, table, doc_id, url = NA, nom_fichier = N
 # Plusieurs tableaux doivent rester en escape = FALSE pour une colonne qui porte
 # vraiment du HTML — un lien, une icône d'action. Toutes les AUTRES colonnes y
 # arrivent alors en HTML brut, y compris des champs saisis par les utilisateurs.
-# Le puits est déjà alimenté : un acteur se nomme « Fiona & Floriane », un
+# Le puits est déjà alimenté : un acteur se nomme « Prénom1 & Prénom2 », un
 # document « … Le Pla & Mijanès » — le rendu est donc déjà incorrect avant même
 # qu'on parle d'injection.
 echapper_colonnes <- function(df, cols) {

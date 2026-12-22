@@ -1077,7 +1077,7 @@ brut au lieu d'être mises en forme.
   `escape = FALSE`, nécessaire pour leurs colonnes d'icônes et de liens — mais
   toutes les autres colonnes y arrivaient donc sans échappement, dont des noms
   d'acteurs, de contrats, de sites et de fichiers. Le défaut était déjà visible
-  sans malveillance : un acteur se nomme « Fiona & Floriane », un document
+  sans malveillance : un acteur se nomme « Prénom1 & Prénom2 », un document
   « … Le Pla & Mijanès ». Huit lignes en base contiennent aujourd'hui un
   caractère à échapper.
 
