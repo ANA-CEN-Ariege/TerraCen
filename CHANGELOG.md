@@ -5,6 +5,106 @@ Toutes les modifications notables sont consignées ici.
 Le format est inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et le projet adhère à un schéma [SemVer light](CONTRIBUTING.md#versioning-et-releases) (`MAJEUR.MINEUR[.PATCH]`).
 
+## [3.13.1] — 2026-12-22
+
+Version corrective : retirer des parcelles ne laisse plus d'action sans
+parcelle et n'échoue plus sur un lien d'action ou une ligne de zonage, la
+fenêtre des parcelles d'un contrat ne ferme plus la session, et la fiche
+d'un élément, l'édition en masse, l'enregistrement des parcelles d'un
+contrat et la bascule vers la continuité verrouillent d'abord les parcelles
+qu'ils retiennent, et n'écrivent rien si l'une n'est plus du site.
+
+**Aucune migration.**
+
+### Modifié
+- **Retirer des parcelles supprime les actions qui n'en ont plus aucune.**
+  « 🗑 Retirer du site », le retrait de la continuité d'un site et celui d'un
+  secteur suivent la règle de la suppression d'un site : les liens d'action
+  des parcelles retirées partent avec elles, et une action qui n'a plus
+  aucune parcelle est supprimée avec ses documents. Quand des actions sont
+  touchées, la confirmation dit combien perdent un lien et nomme celles qui
+  seront supprimées. Ce qu'elle annonce est un plafond : si, entre-temps,
+  une autre session fait qu'une action de plus perdrait un lien ou serait
+  supprimée, ou qu'un document de plus partirait, tout est annulé.
+  « Retirer du site » laissait jusqu'ici ces actions sans parcelle.
+
+### Corrigé
+- **Retirer de la continuité, ou d'un secteur, des parcelles visées par une
+  action échouait.** La base refusait ; dans Sites, l'échec s'affichait
+  pourtant en vert, « 0 parcelle(s) retirée(s) ». Leurs liens d'action
+  partent désormais avec elles, et, dans Sites, le retrait passe en une
+  transaction : un échec s'affiche en erreur.
+- **Retirer de la continuité une parcelle venue du site par la bascule
+  échouait quand elle portait des lignes de zonage**
+  (`parcelles_protection`, calculées hors de l'application) : elles la
+  retenaient, et l'échec s'affichait lui aussi en vert, « 0 parcelle(s)
+  retirée(s) ». Elles partent désormais avec la parcelle, au retrait de la
+  continuité comme à celui d'un secteur.
+- **La fenêtre des parcelles d'un contrat ne ferme plus la session.** Un
+  contrat supprimé, ou qui avait perdu toutes ses parcelles de site depuis
+  le chargement de la liste, fermait la session au clic sur 🗺️. Une erreur
+  de la base à l'ouverture passait pour une absence de données : la fenêtre
+  pouvait s'ouvrir sans sélection, et l'enregistrer retirait au contrat ses
+  parcelles des sites modifiables. Tout est désormais lu avant d'ouvrir la
+  fenêtre : une erreur de la base, ou un contrat supprimé ou sans parcelle
+  de site, est dit, et la fenêtre ne s'ouvre pas.
+- **La fiche « Modifier les infos » d'une parcelle ou d'un périmètre dessiné
+  du site s'enregistre en une transaction** : attributs, source géométrique
+  et contrats, tout ou rien. Avant, trois écritures séparées : l'échec de la
+  première était annoncé comme un succès, celui des suivantes laissait la
+  première écrite. La fiche ne s'ouvre plus que si tout a pu être lu : une
+  liste de contrats illisible l'ouvrait vide, et l'enregistrer retirait le
+  contrat affiché. À l'ouverture de la fiche ou de l'édition en masse, une
+  erreur de la base est dite, au lieu d'être prise pour une sélection sans
+  parcelle.
+- **La fiche, l'édition en masse et l'enregistrement des parcelles d'un
+  contrat ne posent plus de contrat sur une parcelle passée en
+  continuité.** Ils verrouillent d'abord les parcelles qu'ils retiennent et
+  vérifient qu'elles sont encore du site ; la bascule verrouille les
+  siennes avant d'en retirer les contrats. Une parcelle basculée en
+  continuité depuis l'ouverture de la fiche ou de la fenêtre du contrat, ou
+  pendant l'écriture de l'édition en masse, recevait quand même le contrat
+  choisi — et, pour la fiche et l'édition en masse, la source. Dans
+  l'édition en masse et l'enregistrement des parcelles d'un contrat, une
+  parcelle retirée du site faisait échouer l'écriture d'un contrat sur une
+  erreur brute de clé étrangère ; sans contrat, l'édition en masse
+  l'ignorait, mais la comptait dans « N parcelle(s) mise(s) à jour ». Dans
+  ces deux gestes, le refus nomme désormais les parcelles en cause (cinq au
+  plus). Deux éditions en masse des mêmes parcelles passent l'une après
+  l'autre : croisées depuis les deux instances, elles pouvaient leur laisser
+  deux contrats actifs du même type.
+- **La bascule vers la continuité revérifie sa règle au clic et à la
+  confirmation.** Cette règle — des parcelles cadastrales portant chacune au
+  moins un contrat foncier, tous en cours d'élaboration — n'était calculée
+  qu'à l'affichage du pied de carte : un contrat devenu actif depuis, ou une
+  liaison posée vers un contrat actif, n'empêchait rien, et la bascule
+  retirait en silence la liaison du contrat actif. Un refus nomme désormais
+  les parcelles écartées, avec leur motif. Au clic, une erreur de la base
+  est dite, au lieu de ne rien faire.
+- **Moins d'interblocages entre les deux instances.** « Retirer du site » et
+  la suppression d'un site verrouillent désormais d'abord leurs parcelles,
+  comme les autres gestes : croisés au même instant, depuis l'autre
+  instance, avec la bascule, la fiche, l'édition en masse ou
+  l'enregistrement des parcelles d'un contrat, ils pouvaient s'interbloquer
+  avec eux et afficher l'erreur brute de PostgreSQL (« deadlock
+  detected »). Dans ces gestes, comme dans la bascule, l'édition en masse
+  et l'enregistrement des parcelles d'un contrat, un interblocage restant
+  est dit en français.
+
+### Dépôt
+- Le script de correction ponctuel du site 43 sort de git, vers
+  `scripts/local/`, comme les autres scripts ponctuels.
+- Des exemples cités dans des commentaires, et dans ce CHANGELOG, sont
+  remplacés par des gabarits génériques.
+
+### Documentation
+- `EFFETS-DES-ACTIONS.md` décrit, pour chacun de ces gestes, ce qu'il
+  verrouille, ce qu'il revérifie et ce qu'il refuse. Ses notes sur la
+  production restée en v3.13 sont retirées, comme les commentaires du code
+  qui en parlaient.
+- L'entrée 2.1 de ce CHANGELOG précise que la règle de la bascule ne
+  regarde que les contrats fonciers.
+
 ## [3.13] — 2026-12-19
 
 Toutes les actions tiennent dans une seule table, et trois domaines s'ajoutent
@@ -915,7 +1015,7 @@ l'application gagne un mode sombre.
 
   La règle de la bascule est conservée telle quelle : elle n'est offerte que si
   la maîtrise n'est acquise sur aucune des parcelles retenues, c'est-à-dire si
-  toutes leurs liaisons de contrat sont en élaboration.
+  chacune porte au moins un contrat foncier, tous en élaboration.
 
 - **Une seule nature de parcelle sélectionnable à la fois.** L'onglet Sites
   compte désormais trois sélections — parcelles candidates, continuité,
